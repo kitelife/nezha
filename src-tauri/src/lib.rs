@@ -2,6 +2,16 @@
 
 use std::path::Path;
 use std::process::Command;
+use base64::Engine;
+
+#[tauri::command]
+fn save_image(base64_data: &str, path: &str) -> Result<String, String> {
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(base64_data)
+        .map_err(|e| format!("Base64 解码失败: {}", e))?;
+    std::fs::write(path, data).map_err(|e| format!("写入文件失败: {}", e))?;
+    Ok("success".to_string())
+}
 
 #[tauri::command]
 fn fix_video(input: &str, output: &str) -> String {
@@ -31,6 +41,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![fix_video])
+        .invoke_handler(tauri::generate_handler![fix_video, save_image])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
