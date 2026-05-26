@@ -3,11 +3,12 @@ import {invoke} from "@tauri-apps/api/core";
 import { open } from '@tauri-apps/plugin-dialog';
 import { platform } from '@tauri-apps/plugin-os';
 
-import {VideoCameraOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
 
+import QrCodeGenerator from "./QrCodeGenerator";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -116,23 +117,32 @@ function FixVideoForm() {
 
 function App() {
   const [collapsed, _] = useState(false);
+  const [currentMenu, setCurrentMenu] = useState('1');
   const {
     token: {colorBgContainer, borderRadiusLG},
   } = theme.useToken();
-  return (
 
+  const menuItems = [
+    {
+      key: '1',
+      icon: <VideoCameraOutlined/>,
+      label: '视频修复',
+    },
+    {
+      key: '2',
+      icon: <QrcodeOutlined/>,
+      label: '二维码生成',
+    },
+  ];
+
+  return (
     <Layout>
       <Sider style={{background: colorBgContainer}} width={160}
              trigger={null} collapsible collapsed={collapsed}>
         <Menu
-          defaultSelectedKeys={['1']}
-          items={[
-            {
-              key: '1',
-              icon: <VideoCameraOutlined/>,
-              label: '视频修复',
-            },
-          ]}
+          selectedKeys={[currentMenu]}
+          onClick={(e) => setCurrentMenu(e.key)}
+          items={menuItems}
         />
       </Sider>
       <Layout>
@@ -144,7 +154,8 @@ function App() {
           borderRadius: borderRadiusLG,
         }}
         >
-          <FixVideoForm/>
+          {currentMenu === '1' && <FixVideoForm/>}
+          {currentMenu === '2' && <QrCodeGenerator/>}
         </Content>
       </Layout>
     </Layout>
