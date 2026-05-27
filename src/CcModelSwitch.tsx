@@ -51,6 +51,11 @@ function CcModelSwitch() {
   };
 
   const providerIds = Object.keys(providers);
+  providerIds.sort((a, b) => {
+    if (a === currentProvider) return -1;
+    if (b === currentProvider) return 1;
+    return a.localeCompare(b);
+  });
 
   return (
     <>
