@@ -26,6 +26,10 @@ function CcModelSwitch() {
     try {
       const result = await invoke<Record<string, ModelProvider>>("read_cc_model_providers");
       setProviders(result);
+      const current = await invoke<string | null>("get_current_cc_model_provider");
+      if (current) {
+        setCurrentProvider(current);
+      }
     } catch (e) {
       messageApi.open({ type: "error", content: `加载配置失败: ${e}` });
     } finally {

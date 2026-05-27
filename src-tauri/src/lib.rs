@@ -116,6 +116,30 @@ fn switch_cc_model_provider(provider_id: String) -> Result<String, String> {
     Ok(format!("已切换到模型提供商: {}", provider_id))
 }
 
+
+#[tauri::command]
+fn get_current_cc_model_provider() -> Result<Option<String>, String> {
+    let providers = read_cc_model_providers()?;
+    let home = dirs::home_dir().ok_or("无法获取用户 HOME 目录")?;
+    let settings_path = home.join(".claude").join("settings.json");
+    if !settings_path.exists() {
+        return Ok(None);
+    }
+    let content = std::fs::read_to_string(&settings_path).map_err(|e| format!("读取 settings.json 失败: {}", e))?;
+    let settings: serde_json::Value = serde_json::from_str(&content).map_err(|e| format!("解析 settings.json 失败: {}", e))?;
+    let base_url = settings.get("env")
+        .and_then(|e| e.get("ANTHROPIC_BASE_URL"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    for (id, provider) in &providers {
+        if provider.base_url == base_url {
+            return Ok(Some(id.clone()));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -129,6 +153,7 @@ pub fn run() {
             read_cc_model_providers,
             save_cc_model_providers,
             switch_cc_model_provider,
+            get_current_cc_model_provider,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
