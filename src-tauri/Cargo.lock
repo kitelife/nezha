@@ -2255,6 +2255,7 @@ name = "nezha"
 version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
+ "dirs",
  "fix-path-env",
  "serde",
  "serde_json",

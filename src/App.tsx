@@ -3,12 +3,13 @@ import {invoke} from "@tauri-apps/api/core";
 import { open } from '@tauri-apps/plugin-dialog';
 import { platform } from '@tauri-apps/plugin-os';
 
-import {VideoCameraOutlined, QrcodeOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
 
 import QrCodeGenerator from "./QrCodeGenerator";
+import CcModelSwitch from "./CcModelSwitch";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -133,6 +134,11 @@ function App() {
       icon: <QrcodeOutlined/>,
       label: '二维码生成',
     },
+    {
+      key: '3',
+      icon: <SwapOutlined/>,
+      label: 'CC模型切换',
+    },
   ];
 
   return (
@@ -156,6 +162,7 @@ function App() {
         >
           {currentMenu === '1' && <FixVideoForm/>}
           {currentMenu === '2' && <QrCodeGenerator/>}
+          {currentMenu === '3' && <CcModelSwitch/>}
         </Content>
       </Layout>
     </Layout>
