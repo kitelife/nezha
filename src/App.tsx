@@ -1,7 +1,9 @@
-import {useState} from "react";
+import {useState, useEffect} from "react";
 import {invoke} from "@tauri-apps/api/core";
 import { open } from '@tauri-apps/plugin-dialog';
 import { platform } from '@tauri-apps/plugin-os';
+import { listen } from '@tauri-apps/api/event';
+import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 
 import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined} from '@ant-design/icons';
 
@@ -124,6 +126,46 @@ function App() {
   const {
     token: {colorBgContainer, borderRadiusLG},
   } = theme.useToken();
+
+  useEffect(() => {
+    console.log('Setting up show-user-guide listener');
+    const unlisten = listen('show-user-guide', async () => {
+      console.log('Received show-user-guide event');
+      try {
+        const existingWindow = await WebviewWindow.getByLabel('guide-window');
+        if (existingWindow) {
+          console.log('Guide window already exists, focusing');
+          await existingWindow.setFocus();
+          return;
+        }
+
+        console.log('Creating new guide window');
+        const webview = new WebviewWindow('guide-window', {
+          url: 'guide.html',
+          title: '使用指南',
+          width: 800,
+          height: 600,
+          x: 100,
+          y: 100,
+          center: true,
+          resizable: true,
+        });
+
+        webview.once('tauri://created', () => {
+          console.log('Guide window created successfully');
+        });
+
+        webview.once('tauri://error', (e) => {
+          console.error('Error creating guide window:', e);
+        });
+      } catch (error) {
+        console.error('Error in show-user-guide handler:', error);
+      }
+    });
+    return () => {
+      unlisten.then(fn => fn());
+    };
+  }, []);
 
   const menuItems = [
     {

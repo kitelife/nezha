@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "nezha",
+  "productName": "哪吒-小能手",
   "version": "0.1.0",
   "identifier": "com.xiayf.nezha",
   "build": {
@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "小能手",
         "width": 1000,
         "height": 600

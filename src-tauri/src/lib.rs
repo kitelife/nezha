@@ -8,6 +8,8 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::{Emitter, Manager};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ModelProvider {
@@ -496,6 +498,34 @@ pub fn run() {
             list_uploaded_files,
             delete_uploaded_file,
         ])
+        .setup(|app| {
+            let help_guide_item = MenuItem::with_id(app, "help-guide", "使用指南", true, None::<&str>)?;
+
+            let help_menu = Submenu::with_items(app, "帮助", true, &[
+                &help_guide_item,
+            ])?;
+
+            let menu = Menu::with_items(app, &[
+                &help_menu,
+            ])?;
+
+            app.set_menu(menu)?;
+
+            Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == "help-guide" {
+                println!("Menu event: help-guide clicked");
+                // 获取所有窗口，向第一个窗口发送事件
+                let windows = app.webview_windows();
+                if let Some((_, window)) = windows.iter().next() {
+                    println!("Emitting show-user-guide event to window");
+                    let _ = window.emit("show-user-guide", ());
+                } else {
+                    println!("No windows found");
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
