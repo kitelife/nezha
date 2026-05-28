@@ -3,7 +3,7 @@ import {invoke} from "@tauri-apps/api/core";
 import { open } from '@tauri-apps/plugin-dialog';
 import { platform } from '@tauri-apps/plugin-os';
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
@@ -11,6 +11,7 @@ import {Button, Result, message, Input, Progress} from 'antd';
 import QrCodeGenerator from "./QrCodeGenerator";
 import CcModelSwitch from "./CcModelSwitch";
 import JsonFormatter from "./JsonFormatter";
+import FileShare from "./FileShare";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -145,6 +146,11 @@ function App() {
       icon: <CodeOutlined/>,
       label: 'JSON 格式化',
     },
+    {
+      key: '5',
+      icon: <ShareAltOutlined/>,
+      label: '文件分享',
+    },
   ];
 
   return (
@@ -169,6 +175,7 @@ function App() {
           {currentMenu === '2' && <QrCodeGenerator/>}
           {currentMenu === '3' && <CcModelSwitch/>}
           {currentMenu === '4' && <JsonFormatter/>}
+          {currentMenu === '5' && <FileShare/>}
         </Content>
       </Layout>
     </Layout>

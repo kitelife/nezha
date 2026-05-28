@@ -1,7 +1,10 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 use base64::Engine;
+use chrono::Utc;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,6 +16,25 @@ struct ModelProvider {
     opus_model: String,
     sonnet_model: String,
     haiku_model: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct CosConfig {
+    secret_id: String,
+    secret_key: String,
+    bucket: String,
+    region: String,
+    #[serde(default)]
+    prefix: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct UploadedFile {
+    id: i64,
+    name: String,
+    size: i64,
+    url: String,
+    upload_time: String,
 }
 
 #[tauri::command]
@@ -170,6 +192,292 @@ fn get_current_cc_model_provider() -> Result<Option<String>, String> {
     Ok(None)
 }
 
+fn get_db_path() -> Result<PathBuf, String> {
+    let config_dir = get_nezha_config_dir()?;
+    let db_dir = config_dir.join("db");
+    if !db_dir.exists() {
+        std::fs::create_dir_all(&db_dir).map_err(|e| format!("创建数据库目录失败: {}", e))?;
+    }
+    Ok(db_dir.join("fileshare.db"))
+}
+
+fn init_db(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            url TEXT NOT NULL,
+            upload_time TEXT NOT NULL
+        );",
+    )
+    .map_err(|e| format!("创建数据表失败: {}", e))?;
+    Ok(())
+}
+
+fn read_cos_config() -> Result<CosConfig, String> {
+    let config_path = get_nezha_config_dir()?.join("fileshare-cos.json");
+    if !config_path.exists() {
+        return Err("未找到 COS 配置文件 ~/.x-nezha/fileshare-cos.json".to_string());
+    }
+    let content =
+        std::fs::read_to_string(&config_path).map_err(|e| format!("读取 COS 配置失败: {}", e))?;
+    serde_json::from_str(&content).map_err(|e| format!("解析 COS 配置失败: {}", e))
+}
+
+fn cos_hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for (i, &b) in key.iter().enumerate().take(64) {
+        ipad[i] ^= b;
+        opad[i] ^= b;
+    }
+    let mut inner = Sha1::new();
+    inner.update(&ipad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha1::new();
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    let result = outer.finalize();
+
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&result);
+    out
+}
+
+fn cos_sign(
+    secret_id: &str,
+    secret_key: &str,
+    method: &str,
+    path: &str,
+    headers: &HashMap<String, String>,
+    params: &HashMap<String, String>,
+    start_time: i64,
+    end_time: i64,
+) -> String {
+    let key_time = format!("{};{}", start_time, end_time);
+    let sign_key = {
+        let mut result = [0u8; 20];
+        result.copy_from_slice(&cos_hmac_sha1(secret_key.as_bytes(), key_time.as_bytes()));
+        hex_encode(&result)
+    };
+
+    let mut header_keys: Vec<&str> = headers.keys().map(|s| s.as_str()).collect();
+    header_keys.sort();
+    let header_list = header_keys.join(";");
+    let http_string = format!(
+        "{}\n{}\n{}\n{}\n",
+        method,
+        path,
+        params
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join("&"),
+        header_keys
+            .iter()
+            .map(|k| format!("{}={}", k, headers[*k].as_str()))
+            .collect::<Vec<_>>()
+            .join("&")
+    );
+
+    let mut sha = Sha1::new();
+    sha.update(http_string.as_bytes());
+    let http_string_sha1 = hex_encode(&sha.finalize());
+
+    let string_to_sign = format!("sha1\n{}\n{}\n", key_time, http_string_sha1);
+    let signature = {
+        let mut result = [0u8; 20];
+        result.copy_from_slice(&cos_hmac_sha1(sign_key.as_bytes(), string_to_sign.as_bytes()));
+        hex_encode(&result)
+    };
+
+    let mut param_keys: Vec<&str> = params.keys().map(|s| s.as_str()).collect();
+    param_keys.sort();
+    format!(
+        "q-sign-algorithm=sha1&q-ak={}&q-sign-time={}&q-key-time={}&q-header-list={}&q-url-param-list={}&q-signature={}",
+        secret_id, key_time, key_time, header_list, param_keys.join(";"), signature
+    )
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[tauri::command]
+async fn upload_file_to_cos(file_path: String) -> Result<UploadedFile, String> {
+    let config = read_cos_config()?;
+    let path = Path::new(&file_path);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("无法获取文件名")?
+        .to_string();
+    let metadata =
+        std::fs::metadata(&file_path).map_err(|e| format!("读取文件信息失败: {}", e))?;
+    let file_size = metadata.len() as i64;
+    let file_data =
+        std::fs::read(&file_path).map_err(|e| format!("读取文件失败: {}", e))?;
+
+    let now = Utc::now().timestamp();
+    let end_time = now + 86400;
+    let object_key = match &config.prefix {
+        Some(p) if !p.is_empty() => format!("{}/{}", p.trim_end_matches('/'), file_name),
+        _ => file_name.clone(),
+    };
+    let cos_path = format!("/{}", object_key);
+    let host = format!("{}.cos.{}.myqcloud.com", config.bucket, config.region);
+
+    let mut headers = HashMap::new();
+    headers.insert("host".to_string(), host.clone());
+    headers.insert("x-cos-acl".to_string(), "default".to_string());
+
+    let params = HashMap::new();
+    let authorization = cos_sign(
+        &config.secret_id,
+        &config.secret_key,
+        "put",
+        &cos_path,
+        &headers,
+        &params,
+        now,
+        end_time,
+    );
+
+    let url = format!("https://{}{}", host, cos_path);
+    let client = reqwest::Client::new();
+    let resp = client
+        .put(&url)
+        .header("Host", &host)
+        .header("Authorization", &authorization)
+        .header("x-cos-acl", "default")
+        .body(file_data)
+        .send()
+        .await
+        .map_err(|e| format!("上传请求失败: {}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("上传失败 HTTP {}: {}", status, body));
+    }
+
+    let file_url = format!(
+        "https://{}.cos.{}.myqcloud.com/{}",
+        config.bucket, config.region, object_key
+    );
+
+    let db_path = get_db_path()?;
+    let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
+    init_db(&conn)?;
+    conn.execute(
+        "INSERT INTO files (name, size, url, upload_time) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![file_name, file_size, file_url, Utc::now().to_rfc3339()],
+    )
+    .map_err(|e| format!("写入数据库失败: {}", e))?;
+    let id = conn.last_insert_rowid();
+
+    Ok(UploadedFile {
+        id,
+        name: file_name,
+        size: file_size,
+        url: file_url,
+        upload_time: Utc::now().to_rfc3339(),
+    })
+}
+
+#[tauri::command]
+fn list_uploaded_files() -> Result<Vec<UploadedFile>, String> {
+    let db_path = get_db_path()?;
+    if !db_path.exists() {
+        return Ok(vec![]);
+    }
+    let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
+    init_db(&conn)?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, size, url, upload_time FROM files ORDER BY id DESC")
+        .map_err(|e| format!("查询失败: {}", e))?;
+    let files = stmt
+        .query_map([], |row| {
+            Ok(UploadedFile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                size: row.get(2)?,
+                url: row.get(3)?,
+                upload_time: row.get(4)?,
+            })
+        })
+        .map_err(|e| format!("查询失败: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(files)
+}
+
+#[tauri::command]
+async fn delete_uploaded_file(file_id: i64) -> Result<String, String> {
+    let config = read_cos_config()?;
+    let db_path = get_db_path()?;
+    let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
+    init_db(&conn)?;
+
+    let file_url: String = conn
+        .query_row(
+            "SELECT url FROM files WHERE id = ?1",
+            rusqlite::params![file_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "未找到该文件记录".to_string())?;
+
+    let prefix = format!(
+        "https://{}.cos.{}.myqcloud.com/",
+        config.bucket, config.region
+    );
+    let object_key = file_url
+        .strip_prefix(&prefix)
+        .ok_or("无法解析文件 URL")?;
+    let cos_path = format!("/{}", object_key);
+    let host = format!("{}.cos.{}.myqcloud.com", config.bucket, config.region);
+
+    let now = Utc::now().timestamp();
+    let end_time = now + 86400;
+    let mut headers = HashMap::new();
+    headers.insert("host".to_string(), host.clone());
+    let params = HashMap::new();
+    let authorization = cos_sign(
+        &config.secret_id,
+        &config.secret_key,
+        "delete",
+        &cos_path,
+        &headers,
+        &params,
+        now,
+        end_time,
+    );
+
+    let url = format!("https://{}{}", host, cos_path);
+    let client = reqwest::Client::new();
+    let resp = client
+        .delete(&url)
+        .header("Host", &host)
+        .header("Authorization", &authorization)
+        .send()
+        .await
+        .map_err(|e| format!("删除请求失败: {}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("删除失败 HTTP {}: {}", status, body));
+    }
+
+    conn.execute("DELETE FROM files WHERE id = ?1", rusqlite::params![file_id])
+        .map_err(|e| format!("删除数据库记录失败: {}", e))?;
+
+    Ok("success".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -184,6 +492,9 @@ pub fn run() {
             save_cc_model_providers,
             switch_cc_model_provider,
             get_current_cc_model_provider,
+            upload_file_to_cos,
+            list_uploaded_files,
+            delete_uploaded_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
