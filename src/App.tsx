@@ -3,13 +3,14 @@ import {invoke} from "@tauri-apps/api/core";
 import { open } from '@tauri-apps/plugin-dialog';
 import { platform } from '@tauri-apps/plugin-os';
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
 
 import QrCodeGenerator from "./QrCodeGenerator";
 import CcModelSwitch from "./CcModelSwitch";
+import JsonFormatter from "./JsonFormatter";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -139,11 +140,16 @@ function App() {
       icon: <SwapOutlined/>,
       label: 'CC模型切换',
     },
+    {
+      key: '4',
+      icon: <CodeOutlined/>,
+      label: 'JSON 格式化',
+    },
   ];
 
   return (
-    <Layout>
-      <Sider style={{background: colorBgContainer}} width={160}
+    <Layout style={{height: '100vh'}}>
+      <Sider style={{background: colorBgContainer, marginTop: 10, marginBottom: 16, borderRadius: borderRadiusLG}} width={160}
              trigger={null} collapsible collapsed={collapsed}>
         <Menu
           selectedKeys={[currentMenu]}
@@ -153,9 +159,8 @@ function App() {
       </Sider>
       <Layout>
         <Content style={{
-          margin: '16px 16px',
+          margin: '10px 16px 16px 16px',
           padding: 24,
-          minHeight: 520,
           background: colorBgContainer,
           borderRadius: borderRadiusLG,
         }}
@@ -163,6 +168,7 @@ function App() {
           {currentMenu === '1' && <FixVideoForm/>}
           {currentMenu === '2' && <QrCodeGenerator/>}
           {currentMenu === '3' && <CcModelSwitch/>}
+          {currentMenu === '4' && <JsonFormatter/>}
         </Content>
       </Layout>
     </Layout>

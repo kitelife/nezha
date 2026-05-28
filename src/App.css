@@ -95,10 +95,42 @@ button {
   margin-right: 5px;
 }
 
+.json-key {
+  color: #0550ae;
+}
+
+.json-string {
+  color: #0a3069;
+}
+
+.json-number {
+  color: #b35900;
+}
+
+.json-literal {
+  color: #8250df;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #f6f6f6;
     background-color: #2f2f2f;
+  }
+
+  .json-key {
+    color: #79c0ff;
+  }
+
+  .json-string {
+    color: #a5d6ff;
+  }
+
+  .json-number {
+    color: #ffa657;
+  }
+
+  .json-literal {
+    color: #d2a8ff;
   }
 
   a:hover {
