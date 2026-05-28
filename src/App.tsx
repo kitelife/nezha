@@ -169,6 +169,7 @@ function App() {
           padding: 24,
           background: colorBgContainer,
           borderRadius: borderRadiusLG,
+          overflow: 'auto',
         }}
         >
           {currentMenu === '1' && <FixVideoForm/>}
