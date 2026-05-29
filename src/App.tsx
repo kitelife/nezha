@@ -5,7 +5,7 @@ import { platform } from '@tauri-apps/plugin-os';
 import { listen } from '@tauri-apps/api/event';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
@@ -14,6 +14,7 @@ import QrCodeGenerator from "./QrCodeGenerator";
 import CcModelSwitch from "./CcModelSwitch";
 import JsonFormatter from "./JsonFormatter";
 import FileShare from "./FileShare";
+import StatsDisplay from "./StatsDisplay";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -169,19 +170,19 @@ function App() {
 
   const menuItems = [
     {
-      key: '1',
-      icon: <VideoCameraOutlined/>,
-      label: '视频修复',
-    },
-    {
-      key: '2',
-      icon: <QrcodeOutlined/>,
-      label: '二维码生成',
-    },
-    {
       key: '3',
       icon: <SwapOutlined/>,
-      label: 'CC模型切换',
+      label: 'CC 模型切换',
+    },
+    {
+      key: '6',
+      icon: <LineChartOutlined/>,
+      label: 'CC 使用统计',
+    },
+    {
+      key: '5',
+      icon: <ShareAltOutlined/>,
+      label: '文件分享',
     },
     {
       key: '4',
@@ -189,9 +190,14 @@ function App() {
       label: 'JSON 格式化',
     },
     {
-      key: '5',
-      icon: <ShareAltOutlined/>,
-      label: '文件分享',
+      key: '2',
+      icon: <QrcodeOutlined/>,
+      label: '二维码生成',
+    },
+    {
+      key: '1',
+      icon: <VideoCameraOutlined/>,
+      label: '视频修复',
     },
   ];
 
@@ -214,11 +220,12 @@ function App() {
           overflow: 'auto',
         }}
         >
-          {currentMenu === '1' && <FixVideoForm/>}
-          {currentMenu === '2' && <QrCodeGenerator/>}
           {currentMenu === '3' && <CcModelSwitch/>}
-          {currentMenu === '4' && <JsonFormatter/>}
+          {currentMenu === '6' && <StatsDisplay/>}
           {currentMenu === '5' && <FileShare/>}
+          {currentMenu === '4' && <JsonFormatter/>}
+          {currentMenu === '2' && <QrCodeGenerator/>}
+          {currentMenu === '1' && <FixVideoForm/>}
         </Content>
       </Layout>
     </Layout>

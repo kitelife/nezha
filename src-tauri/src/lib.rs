@@ -31,6 +31,36 @@ struct CosConfig {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+struct DailyActivity {
+    date: String,
+    #[serde(rename(serialize = "message_count", deserialize = "messageCount"))]
+    message_count: i64,
+    #[serde(rename(serialize = "session_count", deserialize = "sessionCount"))]
+    session_count: i64,
+    #[serde(rename(serialize = "tool_call_count", deserialize = "toolCallCount"))]
+    tool_call_count: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct DailyModelTokens {
+    date: String,
+    #[serde(rename(serialize = "tokens_by_model", deserialize = "tokensByModel"))]
+    tokens_by_model: HashMap<String, i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct StatsCache {
+    #[serde(default)]
+    version: Option<i64>,
+    #[serde(default, rename(serialize = "last_computed_date", deserialize = "lastComputedDate"))]
+    last_computed_date: Option<String>,
+    #[serde(default, rename(serialize = "daily_activity", deserialize = "dailyActivity"))]
+    daily_activity: Vec<DailyActivity>,
+    #[serde(default, rename(serialize = "daily_model_tokens", deserialize = "dailyModelTokens"))]
+    daily_model_tokens: Vec<DailyModelTokens>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 struct UploadedFile {
     id: i64,
     name: String,
@@ -480,6 +510,23 @@ async fn delete_uploaded_file(file_id: i64) -> Result<String, String> {
     Ok("success".to_string())
 }
 
+#[tauri::command]
+fn read_stats_cache() -> Result<StatsCache, String> {
+    let home = dirs::home_dir().ok_or("无法获取用户 HOME 目录")?;
+    let path = home.join(".claude").join("stats-cache.json");
+    if !path.exists() {
+        return Ok(StatsCache {
+            version: None,
+            last_computed_date: None,
+            daily_activity: vec![],
+            daily_model_tokens: vec![],
+        });
+    }
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| format!("读取 stats-cache.json 失败: {}", e))?;
+    serde_json::from_str(&content).map_err(|e| format!("解析 stats-cache.json 失败: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -497,6 +544,7 @@ pub fn run() {
             upload_file_to_cos,
             list_uploaded_files,
             delete_uploaded_file,
+            read_stats_cache,
         ])
         .setup(|app| {
             let help_guide_item = MenuItem::with_id(app, "help-guide", "使用指南", true, None::<&str>)?;
