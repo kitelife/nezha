@@ -123,7 +123,6 @@ function FixVideoForm() {
 
 function App() {
   const [collapsed, _] = useState(false);
-  const [currentMenu, setCurrentMenu] = useState('1');
   const {
     token: {colorBgContainer, borderRadiusLG},
   } = theme.useToken();
@@ -200,6 +199,9 @@ function App() {
       label: '视频修复',
     },
   ];
+
+  const firstMenuKey = menuItems[0].key;
+  const [currentMenu, setCurrentMenu] = useState(firstMenuKey);
 
   return (
     <Layout style={{height: '100vh'}}>
