@@ -5,7 +5,7 @@ import { platform } from '@tauri-apps/plugin-os';
 import { listen } from '@tauri-apps/api/event';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined, ClockCircleOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
@@ -15,6 +15,7 @@ import CcModelSwitch from "./CcModelSwitch";
 import JsonFormatter from "./JsonFormatter";
 import FileShare from "./FileShare";
 import StatsDisplay from "./StatsDisplay";
+import WorldClock from "./WorldClock";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -169,6 +170,11 @@ function App() {
 
   const menuItems = [
     {
+      key: '7',
+      icon: <ClockCircleOutlined/>,
+      label: '世界时钟',
+    },
+    {
       key: '3',
       icon: <SwapOutlined/>,
       label: 'CC 模型切换',
@@ -222,6 +228,7 @@ function App() {
           overflow: 'auto',
         }}
         >
+          {currentMenu === '7' && <WorldClock/>}
           {currentMenu === '3' && <CcModelSwitch/>}
           {currentMenu === '6' && <StatsDisplay/>}
           {currentMenu === '5' && <FileShare/>}
