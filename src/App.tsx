@@ -5,7 +5,7 @@ import { platform } from '@tauri-apps/plugin-os';
 import { listen } from '@tauri-apps/api/event';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined, ClockCircleOutlined} from '@ant-design/icons';
+import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined, ClockCircleOutlined, FileZipOutlined} from '@ant-design/icons';
 
 import {Layout, Menu, theme} from 'antd';
 import {Button, Result, message, Input, Progress} from 'antd';
@@ -16,6 +16,7 @@ import JsonFormatter from "./JsonFormatter";
 import FileShare from "./FileShare";
 import StatsDisplay from "./StatsDisplay";
 import WorldClock from "./WorldClock";
+import ZipEncrypt from "./ZipEncrypt";
 import "./App.css";
 
 const {Sider, Content} = Layout;
@@ -195,6 +196,11 @@ function App() {
       label: 'JSON 格式化',
     },
     {
+      key: '8',
+      icon: <FileZipOutlined/>,
+      label: '压缩加密',
+    },
+    {
       key: '2',
       icon: <QrcodeOutlined/>,
       label: '二维码生成',
@@ -228,6 +234,7 @@ function App() {
           overflow: 'auto',
         }}
         >
+          {currentMenu === '8' && <ZipEncrypt/>}
           {currentMenu === '7' && <WorldClock/>}
           {currentMenu === '3' && <CcModelSwitch/>}
           {currentMenu === '6' && <StatsDisplay/>}

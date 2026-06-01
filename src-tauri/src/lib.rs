@@ -6,8 +6,11 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use zip::write::{FileOptions, FullFileOptions};
+use zip::{AesMode, CompressionMethod, ZipWriter};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -527,6 +530,147 @@ fn read_stats_cache() -> Result<StatsCache, String> {
     serde_json::from_str(&content).map_err(|e| format!("解析 stats-cache.json 失败: {}", e))
 }
 
+#[tauri::command]
+fn detect_7z() -> bool {
+    let result = if cfg!(target_os = "windows") {
+        Command::new("where").arg("7z").output()
+    } else {
+        Command::new("which").arg("7z").output()
+    };
+    result.map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn compress_with_7z(source: &str, output: &str, password: &str) -> Result<String, String> {
+    let mut cmd = Command::new("7z");
+    cmd.arg("a");
+    if !password.is_empty() {
+        cmd.arg(format!("-p{}", password)).arg("-mhe=on");
+    }
+    cmd.arg(output).arg(source);
+    let result = cmd.output().map_err(|e| format!("执行 7z 失败: {}", e))?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).to_string());
+    }
+    Ok("success".to_string())
+}
+
+fn compress_with_zip(source: &str, output: &str, password: &str) -> Result<String, String> {
+    let source_path = Path::new(source);
+    let output_file =
+        std::fs::File::create(output).map_err(|e| format!("创建输出文件失败: {}", e))?;
+    let mut zip = ZipWriter::new(output_file);
+
+    if source_path.is_file() {
+        add_file_to_zip(&mut zip, source_path, source_path, password)?;
+    } else {
+        add_dir_to_zip(&mut zip, source_path, source_path, password)?;
+    }
+
+    zip.finish().map_err(|e| format!("完成压缩失败: {}", e))?;
+    Ok("success".to_string())
+}
+
+fn add_file_to_zip(
+    zip: &mut ZipWriter<std::fs::File>,
+    path: &Path,
+    base: &Path,
+    password: &str,
+) -> Result<(), String> {
+    let name = path
+        .strip_prefix(base.parent().unwrap_or(base))
+        .unwrap_or(path)
+        .to_str()
+        .ok_or("路径包含非 UTF-8 字符")?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("打开文件失败: {}", e))?;
+    let mut buffer = Vec::new();
+    file.read_to_end(&mut buffer)
+        .map_err(|e| format!("读取文件失败: {}", e))?;
+    let mut options = FullFileOptions::default().compression_method(CompressionMethod::Deflated);
+    if !password.is_empty() {
+        options = options.with_aes_encryption(AesMode::Aes256, password);
+    }
+    zip.start_file(name, options)
+        .map_err(|e| format!("创建压缩文件失败: {}", e))?;
+    zip.write_all(&buffer)
+        .map_err(|e| format!("写入压缩包失败: {}", e))?;
+    Ok(())
+}
+
+fn add_dir_to_zip(
+    zip: &mut ZipWriter<std::fs::File>,
+    dir: &Path,
+    base: &Path,
+    password: &str,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读取目录失败: {}", e))? {
+        let entry = entry.map_err(|e| format!("读取目录项失败: {}", e))?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(base)
+            .map_err(|e| format!("路径处理失败: {}", e))?;
+        let relative_str = relative.to_str().ok_or("路径包含非 UTF-8 字符")?;
+
+        if path.is_dir() {
+            let dir_name = if relative_str.is_empty() {
+                ".".to_string()
+            } else {
+                format!("{}/", relative_str)
+            };
+            zip.add_directory(dir_name, FileOptions::<()>::default())
+                .map_err(|e| format!("创建压缩目录失败: {}", e))?;
+            add_dir_to_zip(zip, &path, base, password)?;
+        } else {
+            let mut file =
+                std::fs::File::open(&path).map_err(|e| format!("打开文件失败: {}", e))?;
+            let mut buffer = Vec::new();
+            file.read_to_end(&mut buffer)
+                .map_err(|e| format!("读取文件失败: {}", e))?;
+
+            let mut options = FullFileOptions::default()
+                .compression_method(CompressionMethod::Deflated);
+            if !password.is_empty() {
+                options = options.with_aes_encryption(AesMode::Aes256, password);
+            }
+            zip.start_file(relative_str, options)
+                .map_err(|e| format!("创建压缩文件失败: {}", e))?;
+            zip.write_all(&buffer)
+                .map_err(|e| format!("写入压缩包失败: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn compress_folder(
+    source: String,
+    output: String,
+    password: String,
+    use_7z: bool,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if use_7z {
+            compress_with_7z(&source, &output, &password)
+        } else {
+            compress_with_zip(&source, &output, &password)
+        }
+    })
+    .await
+    .map_err(|e| format!("压缩任务失败: {}", e))?
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<String, String> {
+    let result = if cfg!(target_os = "macos") {
+        Command::new("open").arg(&path).output()
+    } else if cfg!(target_os = "windows") {
+        Command::new("explorer").arg(&path).output()
+    } else {
+        Command::new("xdg-open").arg(&path).output()
+    };
+    result.map_err(|e| format!("打开文件夹失败: {}", e))?;
+    Ok("success".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -545,6 +689,9 @@ pub fn run() {
             list_uploaded_files,
             delete_uploaded_file,
             read_stats_cache,
+            detect_7z,
+            compress_folder,
+            open_folder,
         ])
         .setup(|app| {
             let help_guide_item = MenuItem::with_id(app, "help-guide", "使用指南", true, None::<&str>)?;

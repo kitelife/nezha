@@ -32,3 +32,4 @@ reqwest = { version = "0.12", features = ["rustls-tls"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 sha1 = "0.10"
 chrono = "0.4"
+zip = { version = "2", features = ["aes"] }
