@@ -2,13 +2,13 @@
 
 ## 简介
 
-哪吒（NeZha）是一款基于 Tauri v2 的桌面效率工具集，提供视频修复、二维码生成、CC 模型切换、JSON 格式化、文件分享等功能。
+哪吒（NeZha）是一款基于 MyGo（Go 桌面框架）的桌面效率工具集，提供视频修复、二维码生成、JSON 格式化、文件分享、压缩加密、应用密钥等功能。
 
 ## 环境要求
 
 - macOS / Windows / Linux
-- Node.js + pnpm（开发环境）
-- Rust 工具链（开发环境）
+- Bun 1.x（开发环境）
+- Go 1.21+（开发环境）
 - `ffmpeg` 需在系统 PATH 中（视频修复功能依赖）
 - `7z`（可选）—— 安装后压缩加密功能优先使用 7z 格式，未安装则自动降级为 ZIP
 
@@ -36,41 +36,7 @@
 3. 点击「生成二维码」
 4. 生成后可点击「复制到剪贴板」或「下载图片」
 
-### 3. CC 模型切换
-
-用于快速切换 Claude Code 使用的模型提供商。支持配置多个提供商，一键切换。
-
-**配置文件：** `~/.x-nezha/cc_model_providers.json`
-
-```json
-{
-  "provider-a": {
-    "api_key": "sk-xxx",
-    "base_url": "https://api.example.com",
-    "opus_model": "claude-opus-4",
-    "sonnet_model": "claude-sonnet-4",
-    "haiku_model": "claude-haiku-4"
-  },
-  "provider-b": {
-    "api_key": "sk-yyy",
-    "base_url": "https://api.another.com",
-    "opus_model": "custom-opus",
-    "sonnet_model": "custom-sonnet",
-    "haiku_model": "custom-haiku"
-  }
-}
-```
-
-**使用方法：**
-
-1. 编辑 `~/.x-nezha/cc_model_providers.json`，添加提供商配置
-2. 点击左侧菜单「CC模型切换」
-3. 点击目标提供商对应的「切换」按钮
-4. 切换后会自动更新 `~/.claude/settings.json` 中的环境变量
-
-**说明：** 当前选中的提供商通过匹配 `~/.claude/settings.json` 中 `env.ANTHROPIC_BASE_URL` 的值来识别。
-
-### 4. JSON 格式化
+### 3. JSON 格式化
 
 对 JSON 字符串进行格式化，使用双空格缩进，支持语法高亮。
 
@@ -88,7 +54,7 @@
 3. 点击「格式化」按钮
 4. 右侧展示格式化后的结果，点击「复制」可复制到剪贴板
 
-### 5. 文件分享
+### 4. 文件分享
 
 将本地文件上传到腾讯云 COS 对象存储，生成访问链接和二维码，方便分享。
 
@@ -130,7 +96,7 @@
 - 已上传文件记录存储在本地 SQLite 数据库 `~/.x-nezha/db/fileshare.db` 中
 - 删除操作不可恢复，会同时删除云端文件和本地记录
 
-### 6. 压缩加密
+### 5. 压缩加密
 
 将文件或文件夹压缩打包，支持可选 AES-256 加密。若系统已安装 7z 则输出 `.7z` 格式，否则自动使用内置 ZIP。
 
@@ -152,7 +118,6 @@
 
 ```
 ~/.x-nezha/                       # 应用数据目录（自动创建）
-├── cc_model_providers.json       # CC 模型提供商配置
 ├── fileshare-cos.json            # 文件分享 COS 配置
 └── db/
     └── fileshare.db              # 已上传文件记录（SQLite）
