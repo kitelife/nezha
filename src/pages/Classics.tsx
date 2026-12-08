@@ -5,6 +5,7 @@ import { Channel } from "mygo-runtime";
 import { Classics as ClassicsApi, Settings as SettingsApi } from "../mygo";
 import type { Draft, Hit, Tag, Work } from "../mygo";
 import { errorMessage } from "../lib/errors";
+import { renderMarkdown } from "../lib/markdown";
 import { useToast } from "../components/Toast";
 import { GlassTextarea, ToolHeader } from "../components/ui";
 import { BookIcon, CloseIcon, EditIcon, InfoIcon, PlusIcon, RefreshIcon, SparkIcon } from "../components/icons";
@@ -821,7 +822,14 @@ export default function Classics({ active = true }: { active?: boolean }) {
                       <div className={`classics-bubble is-${item.role}`} key={index}>
                         <span className="classics-role">{item.role === "user" ? "你" : "AI"}</span>
                         <div className="classics-bubble-body">
-                          {item.content || (asking && index === messages.length - 1 ? "正在思考…" : "")}
+                          {item.role === "assistant" && item.content ? (
+                            <div
+                              className="classics-markdown"
+                              dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content) }}
+                            />
+                          ) : (
+                            item.content || (asking && index === messages.length - 1 ? "正在思考…" : "")
+                          )}
                         </div>
                       </div>
                     ))}

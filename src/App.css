@@ -1431,6 +1431,93 @@ body {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
+.classics-markdown {
+  white-space: normal;
+}
+
+.classics-markdown > :first-child {
+  margin-top: 0;
+}
+
+.classics-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.classics-markdown p,
+.classics-markdown ul,
+.classics-markdown ol,
+.classics-markdown blockquote,
+.classics-markdown pre,
+.classics-markdown table {
+  margin: 0 0 8px;
+}
+
+.classics-markdown ul,
+.classics-markdown ol {
+  padding-left: 20px;
+}
+
+.classics-markdown li + li {
+  margin-top: 4px;
+}
+
+.classics-markdown h1,
+.classics-markdown h2,
+.classics-markdown h3,
+.classics-markdown h4,
+.classics-markdown h5,
+.classics-markdown h6 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.classics-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.classics-markdown code {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  font-size: 12.5px;
+}
+
+.classics-markdown pre {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  overflow-x: auto;
+}
+
+.classics-markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.classics-markdown blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.classics-markdown th,
+.classics-markdown td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+
+.classics-markdown table {
+  border-collapse: collapse;
+}
+
+.classics-markdown hr {
+  margin: 10px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
 .classics-suggestions {
   display: flex;
   flex-wrap: wrap;
