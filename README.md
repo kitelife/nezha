@@ -1,39 +1,215 @@
-# ![](resources/icon.png) NeZha（哪吒）
+<div align="center">
 
-- 基于 [MyGo](https://github.com/egoist/mygo)（Go 桌面框架）+ React + TypeScript 实现。
-- 包管理器使用 [Bun](https://bun.sh/)。
-- 推荐开发环境：[VS Code](https://code.visualstudio.com/) + Go 插件 + [ESLint](https://marketplace.visualstudio.com/items?itemName=dbaeumer.vscode-eslint)
+<img src="resources/icon.png" width="112" height="112" alt="哪吒" />
 
-## 环境要求
+<h1>哪吒 · 小能手</h1>
 
-- Bun 1.x
-- Go 1.27+
-- `ffmpeg` 在系统 PATH 中（视频修复依赖）
-- `7z`（可选，安装后压缩加密优先使用 7z）
+<p><strong>把开发者每天要重复的小事，收进一个桌面应用。</strong></p>
 
-## 启动现场开发环境
+<p>视频修复 · 文件分享 · 压缩加密 · 二维码 · 应用密钥 · JSON 格式化</p>
+
+<p>
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white" />
+  <img alt="MyGo" src="https://img.shields.io/badge/MyGo-1.0-6C5CE7" />
+  <img alt="Bun" src="https://img.shields.io/badge/Bun-1.x-f9f1e1?logo=bun&logoColor=black" />
+  <img alt="Platform" src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-111827" />
+</p>
+
+</div>
+
+---
+
+## 为什么是「小能手」
+
+日常开发里总有一些零散却绕不开的小任务：损坏的视频想抢救一下、文件想快速发给同事、临时资料想加个密码、一段 JSON 想看清结构……它们不值得为每个问题装一个 App，却足够打断思路。
+
+**哪吒（小能手）** 是一个基于 **Go + React** 的本地桌面工具箱。所有能力都运行在本机，界面统一、开箱即用，常驻菜单栏 / 系统托盘，随手唤起，用完即走。
+
+> 名字取自「哪吒」——三头六臂，什么小麻烦都能顺手解决。
+
+## 能力矩阵
+
+| 模块 | 它能做什么 | 依赖 |
+| :--- | :--- | :--- |
+| **视频修复** | 用 `ffmpeg` 无损重封装（remux）损坏或无法播放的视频，结果输出为同目录下的 `修复后_<文件名>`，支持批量与实时进度 | `ffmpeg` |
+| **文件分享** | 拖拽上传文件到腾讯云 COS，自动生成分享链接与二维码，内置本地上传历史，可一键删除云端文件 | 腾讯云 COS |
+| **压缩加密** | 把文件或文件夹打包为 ZIP；检测到 `7z` 时优先使用 7z，支持 AES-256 加密（7z 模式下同时加密文件名） | `7z`（可选） |
+| **二维码生成** | 任意文本 / 链接生成二维码，支持复制图片到剪贴板、保存为 PNG | — |
+| **应用密钥** | 将输入的 app key 与随机 UUID 拼接后做 SHA-256，生成可复制的密钥摘要 | — |
+| **JSON 格式化** | 校验并美化 JSON，带语法高亮，一键复制结果 | — |
+| **设置中心** | 主题（跟随系统 / 浅色 / 深色）、自定义 `ffmpeg` 与 `7z` 路径、配置 COS，无需手改配置文件 | — |
+
+<details>
+<summary><strong>界面与交互细节</strong></summary>
+
+- 无边框沉浸式标题栏，毛玻璃面板与渐变背景，支持系统级明暗主题。
+- 关闭主窗口不退出，应用驻留菜单栏 / 托盘，点击图标即可唤回。
+- 内置「使用指南」窗口，帮助菜单与托盘均可打开。
+- 拖拽即用：文件分享与压缩加密支持系统原生拖放，自动解析真实绝对路径。
+- 所有长任务通过 `mygo.Channel` 流式回传进度，界面不假死。
+
+</details>
+
+## 技术架构
+
+```mermaid
+flowchart LR
+  subgraph Renderer["前端 · React 19 + TypeScript + Glisse"]
+    UI["页面与组件<br/>src/pages · src/components"]
+    CLIENT["类型化绑定客户端<br/>src/mygo.ts"]
+    UI --> CLIENT
+  end
+
+  subgraph Desktop["桌面层 · MyGo"]
+    WIN["窗口 / 菜单 / 托盘 / 原生对话框"]
+    BRIDGE["Go ⇄ TypeScript 绑定与 Channel"]
+    WIN <--> BRIDGE
+  end
+
+  subgraph Core["后端 · Go 服务"]
+    VIDEO["Video"]
+    FILES["Files"]
+    SHARE["Share"]
+    ARCHIVE["Archive"]
+    QR["QrCode"]
+    DESKTOP["Desktop"]
+    SETTINGS["Settings"]
+  end
+
+  CLIENT <--> BRIDGE
+  BRIDGE <--> Core
+
+  VIDEO --> FFMPEG["internal/ffmpeg<br/>+ execpath"]
+  SHARE --> COS["internal/cos"]
+  SHARE --> STORE["internal/store<br/>SQLite"]
+  ARCHIVE --> ARC["internal/archive<br/>7z / AES-256 ZIP"]
+```
+
+**分层设计**
+
+- **渲染层**：React + Glisse 组件库，页面按工具拆分；`src/mygo.ts` 由 `mygo generate` 自动生成，禁止手改。
+- **桌面层**：MyGo 负责窗口、菜单、托盘、剪贴板、文件对话框等原生能力。
+- **服务层**：每个工具对应一个 Go 服务（`service_*.go`），通过 MyGo 暴露为前端可直接调用的方法。
+- **内核层**：`internal/*` 只放可独立测试的纯逻辑与外部集成，不依赖 UI。
+
+## 项目结构
+
+```text
+nezha/
+├── main.go                  # 应用生命周期、窗口、菜单、托盘与服务注册
+├── service_*.go             # 绑定给前端的服务：Video / Files / QrCode / ...
+├── internal/
+│   ├── archive/             # 7z 与 AES-256 ZIP 压缩加密
+│   ├── cos/                 # 腾讯云 COS 签名、上传、删除
+│   ├── execpath/            # 可执行文件查找（PATH + 常见安装目录 + 环境变量）
+│   ├── ffmpeg/              # 修复后文件命名
+│   └── store/               # 基于 SQLite 的上传历史
+├── src/
+│   ├── App.tsx              # 应用外壳与工具路由
+│   ├── mygo.ts              # 自动生成的类型化客户端
+│   ├── pages/               # 每个工具一个页面
+│   ├── components/          # 共享 UI、Toast、图标
+│   └── lib/                 # 与框架无关的工具函数
+├── public/                  # 使用指南与静态资源
+├── resources/               # 应用图标、托盘图标
+├── docs/                    # 设计文档（NEP）
+└── mygo.config.ts           # MyGo 应用配置
+```
+
+## 快速开始
+
+### 环境要求
+
+| 依赖 | 版本 / 说明 |
+| :--- | :--- |
+| [Bun](https://bun.sh/) | 1.x |
+| [Go](https://go.dev/) | 1.27+ |
+| `ffmpeg` | 需要位于 `PATH` 中；仅视频修复依赖 |
+| `7z` | 可选；安装后压缩优先使用 7z |
+
+> MyGo 需要 `CGO_ENABLED=0`。
+
+### 本地开发
 
 ```bash
 bun install
 bun run dev
 ```
 
-`bun run dev` 会先由 `mygo dev` 生成前端绑定 `src/mygo.ts`，再启动 Vite（`http://127.0.0.1:1420`）与桌面窗口。
+`bun run dev` 会先由 `mygo dev` 生成前端绑定 `src/mygo.ts`，随后启动 Vite（`http://127.0.0.1:1420`）与桌面窗口。
 
-## 构建可执行文件
+### 构建与发布
 
 ```bash
 bun run build
 ```
 
-## 常用脚本
+产物输出到 `build/`。
+
+### 常用命令
 
 | 命令 | 说明 |
-|------|------|
-| `bun run dev` | MyGo 开发模式（生成绑定 + Vite + 桌面窗口） |
+| :--- | :--- |
+| `bun run dev` | 开发模式：生成绑定 + Vite + 桌面窗口 |
 | `bun run build` | 构建生产可执行文件 |
 | `bun run generate` | 仅重新生成 `src/mygo.ts` |
 | `bun run dev:web` | 仅启动前端 Vite |
 | `bun run build:web` | 前端类型检查 + 打包 |
 | `bun run typecheck` | 前端类型检查 |
 | `go test ./...` | 运行 Go 测试 |
+
+## 数据与配置
+
+应用数据统一保存在 `~/.x-nezha/`，与历史版本兼容：
+
+```text
+~/.x-nezha/
+├── db/fileshare.db          # 文件分享上传历史（SQLite）
+├── fileshare-cos.json       # 腾讯云 COS 配置（含密钥，权限 0600）
+└── settings.json            # ffmpeg / 7z 自定义路径
+```
+
+**可执行文件查找顺序**
+
+1. 应用设置中配置的路径（最高优先级）。
+2. 环境变量 `NEZHA_FFMPEG` / `NEZHA_7Z`。
+3. 系统 `PATH`。
+4. 常见安装目录（如 macOS 的 Homebrew、Windows 的 7-Zip / ffmpeg 安装目录等）。
+
+> 密钥与配置文件只保存在本机，不会上传到除你配置的 COS 之外的任何地方。
+
+## 测试
+
+```bash
+go test ./...
+bun run typecheck
+```
+
+Go 测试集中在纯逻辑与外部集成包（`internal/ffmpeg`、`internal/execpath`、`internal/cos` 等），测试使用 `t.TempDir()` 与 `t.Setenv()`，不会触碰真实的 `~/.x-nezha` 数据。
+
+## 设计文档
+
+| 文档 | 主题 |
+| :--- | :--- |
+| [NEP-2](docs/nep-2.md) | JSON 字符串格式化 |
+| [NEP-3](docs/nep-3.md) | 文件分享（腾讯云 COS） |
+| [NEP-6](docs/nep-6.md) | 压缩加密 |
+| [NEP-7](docs/nep-7.md) | 应用 secret 哈希 |
+
+## 贡献
+
+1. 修改 Go 服务后，务必执行 `bun run generate` 更新 `src/mygo.ts`，不要手改生成文件。
+2. 提交前至少跑通 `go test ./...` 与 `bun run typecheck`。
+3. 提交信息保持简洁，中文或英文均可。
+
+---
+
+<div align="center">
+
+<img src="resources/icon.png" width="40" height="40" alt="哪吒 · 小能手" />
+
+<sub><strong>哪吒 · 小能手</strong> — 少装一个 App，多留一点专注。</sub>
+
+</div>

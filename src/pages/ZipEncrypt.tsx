@@ -147,6 +147,7 @@ function ZipEncrypt({ active = true }: { active?: boolean }) {
           <div>
             <strong>加密压缩</strong>
             <p>需要密码才能解压，使用 AES-256 加密。</p>
+            <p>请使用 7-Zip、Keka 或 The Unarchiver 解压；系统自带解压工具可能不支持。</p>
           </div>
           <Switch aria-label="加密压缩" checked={encrypt} onCheckedChange={setEncrypt} disabled={compressing} />
         </div>
