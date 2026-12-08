@@ -1,250 +1,229 @@
-import {useState, useEffect} from "react";
-import {invoke} from "@tauri-apps/api/core";
-import { open } from '@tauri-apps/plugin-dialog';
-import { platform } from '@tauri-apps/plugin-os';
-import { listen } from '@tauri-apps/api/event';
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
+import {
+  Archive,
+  BookOpen,
+  Braces,
+  Ellipsis,
+  Film,
+  KeyRound,
+  QrCode,
+  Settings as SettingsIcon,
+  Share2,
+} from "lucide-react";
 
-import {VideoCameraOutlined, QrcodeOutlined, SwapOutlined, CodeOutlined, ShareAltOutlined, LineChartOutlined, ClockCircleOutlined, FileZipOutlined} from '@ant-design/icons';
-
-import {Layout, Menu, theme} from 'antd';
-import {Button, Result, message, Input, Progress} from 'antd';
-
-import QrCodeGenerator from "./QrCodeGenerator";
-import CcModelSwitch from "./CcModelSwitch";
-import JsonFormatter from "./JsonFormatter";
-import FileShare from "./FileShare";
-import StatsDisplay from "./StatsDisplay";
-import WorldClock from "./WorldClock";
-import ZipEncrypt from "./ZipEncrypt";
+import Classics from "./pages/Classics";
+import FileShare from "./pages/FileShare";
+import JsonFormatter from "./pages/JsonFormatter";
+import QrCodeGenerator from "./pages/QrCodeGenerator";
+import SecretHash from "./pages/SecretHash";
+import VideoFix from "./pages/VideoFix";
+import ZipEncrypt from "./pages/ZipEncrypt";
+import SettingsPage from "./pages/Settings";
+import { ToastProvider } from "./components/Toast";
+import { Button } from "./components/arc/button/button";
+import { motionTokens } from "@/lib/motion-tokens";
+import { useTheme } from "./lib/theme";
 import "./App.css";
 
-const {Sider, Content} = Layout;
-const { TextArea } = Input;
-
-const os = platform();
-
-function FixProgress(props: {hidden: any, percent: any}) {
-  if (props.hidden) {
-    return <p/>
-  }
-  return <Progress percent={props.percent} type="circle" />
+interface Tool {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  Component: ComponentType<{ active?: boolean }>;
 }
 
-function FixResult(props: { hidden: any; status: any; }) {
-  if (props.hidden) {
-    return <p/>
-  }
-  if (props.status) {
-    return <Result status="success" title="修复成功"/>
-  }
-  return <Result status="error" title="修复失败"/>
-}
+const MAIN_TOOLS: Tool[] = [
+  { key: "classics", label: "古文赏析", icon: <BookOpen size={21} strokeWidth={1.75} />, Component: Classics },
+  { key: "share", label: "文件分享", icon: <Share2 size={21} strokeWidth={1.75} />, Component: FileShare },
+  { key: "qr", label: "二维码生成", icon: <QrCode size={21} strokeWidth={1.75} />, Component: QrCodeGenerator },
+];
 
-function FixVideoForm() {
-  const [progressHidden, setProgressHidden] = useState(true);
-  const [progressPercent, setProgressPercent] = useState(0);
-  const [resultHidden, setResultHidden] = useState(true);
-  const [fixStatus, setFixStatus] = useState(false);
-  const [videos, setVideos] = useState('');
-  const [messageApi, contextHolder] = message.useMessage();
+const MORE_TOOLS: Tool[] = [
+  { key: "video", label: "视频修复", icon: <Film size={20} strokeWidth={1.75} />, Component: VideoFix },
+  { key: "zip", label: "压缩加密", icon: <Archive size={20} strokeWidth={1.75} />, Component: ZipEncrypt },
+  { key: "key", label: "应用密钥", icon: <KeyRound size={20} strokeWidth={1.75} />, Component: SecretHash },
+  { key: "json", label: "JSON 格式化", icon: <Braces size={20} strokeWidth={1.75} />, Component: JsonFormatter },
+];
 
-  const onFixClick = async () => {
-    if (videos == undefined || videos.length == 0) {
-      messageApi.open({
-        type: 'warning',
-        content: '请先选择问题视频文件',
-      });
-      return;
-    }
-    setProgressHidden(false);
-    let videoList = videos.split('\n');
-    let progressStep = Math.ceil(100 / videoList.length);
-    for (const ele of videoList) {
-      let last_slash_idx = ele.lastIndexOf(os === "windows" ? '\\' : '/');
-      let video_file_name = ele.substring(last_slash_idx+1, ele.length);
-      let fixed_video_file_name = "修复后_" + video_file_name;
-      let output = ele.substring(0, last_slash_idx+1) + fixed_video_file_name;
-      let status = await invoke("fix_video", {input: ele, output: output});
-      if (status !== "success") {
-        messageApi.open({
-          type: 'warning',
-          content: "修复失败：" + ele,
-        });
-      }
-      setProgressPercent((prePercent) => {
-        let newPercent = prePercent + progressStep;
-        if (newPercent > 100) {
-          newPercent = 100;
-        }
-        return newPercent;
-      });
-    }
-    setProgressHidden(true);
-    setFixStatus(true);
-    setResultHidden(false);
-  };
-  const onSelectVideoList = async () => {
-    setVideos("");
-    const files = await open({
-      multiple: true,
-      directory: false,
-    });
-    setFixStatus(false);
-    setResultHidden(true);
-    setProgressHidden(true);
-    if (files == null) {
-      messageApi.open({
-        type: 'warning',
-        content: '请选择问题视频文件',
-      });
-      return;
-    }
-    setVideos(files.join('\n'));
-  };
-
-  return (
-    <>
-      {contextHolder}
-      <main className="container">
-        <TextArea
-          value={videos}
-          placeholder="点击选择问题视频"
-          autoSize={{ minRows: 1, maxRows: 20 }}
-          onClick={onSelectVideoList}
-        />
-          <Button type="primary" size={"large"}
-                  style={{marginTop: '20px'}}
-                  onClick={onFixClick}>修复</Button>
-        <FixProgress hidden={progressHidden} percent={progressPercent}/>
-        <FixResult hidden={resultHidden} status={fixStatus}/>
-      </main>
-    </>
-  );
-}
+const ALL_TOOLS = [...MAIN_TOOLS, ...MORE_TOOLS];
+const MORE_KEYS = MORE_TOOLS.map((tool) => tool.key);
+const SETTINGS_KEY = "settings";
 
 function App() {
-  const [collapsed, _] = useState(false);
-  const {
-    token: {colorBgContainer, borderRadiusLG},
-  } = theme.useToken();
+  const [current, setCurrent] = useState(MAIN_TOOLS[0].key);
+  const [mounted, setMounted] = useState<string[]>([MAIN_TOOLS[0].key]);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [lastMore, setLastMore] = useState(MORE_TOOLS[0].key);
+  const { mode, setMode } = useTheme();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const reduce = useReducedMotion() ?? false;
 
-  useEffect(() => {
-    console.log('Setting up show-user-guide listener');
-    const unlisten = listen('show-user-guide', async () => {
-      console.log('Received show-user-guide event');
-      try {
-        const existingWindow = await WebviewWindow.getByLabel('guide-window');
-        if (existingWindow) {
-          console.log('Guide window already exists, focusing');
-          await existingWindow.setFocus();
-          return;
-        }
-
-        console.log('Creating new guide window');
-        const webview = new WebviewWindow('guide-window', {
-          url: 'guide.html',
-          title: '使用指南',
-          width: 800,
-          height: 600,
-          x: 100,
-          y: 100,
-          center: true,
-          resizable: true,
-        });
-
-        webview.once('tauri://created', () => {
-          console.log('Guide window created successfully');
-        });
-
-        webview.once('tauri://error', (e) => {
-          console.error('Error creating guide window:', e);
-        });
-      } catch (error) {
-        console.error('Error in show-user-guide handler:', error);
-      }
-    });
-    return () => {
-      unlisten.then(fn => fn());
-    };
+  const selectTool = useCallback((key: string) => {
+    setMounted((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    setCurrent(key);
+    if (MORE_KEYS.includes(key)) {
+      setTrayOpen(true);
+      setLastMore(key);
+    } else {
+      setTrayOpen(false);
+    }
   }, []);
 
-  const menuItems = [
-    {
-      key: '7',
-      icon: <ClockCircleOutlined/>,
-      label: '世界时钟',
-    },
-    {
-      key: '3',
-      icon: <SwapOutlined/>,
-      label: 'CC 模型切换',
-    },
-    {
-      key: '6',
-      icon: <LineChartOutlined/>,
-      label: 'CC 使用统计',
-    },
-    {
-      key: '5',
-      icon: <ShareAltOutlined/>,
-      label: '文件分享',
-    },
-    {
-      key: '4',
-      icon: <CodeOutlined/>,
-      label: 'JSON 格式化',
-    },
-    {
-      key: '8',
-      icon: <FileZipOutlined/>,
-      label: '压缩加密',
-    },
-    {
-      key: '2',
-      icon: <QrcodeOutlined/>,
-      label: '二维码生成',
-    },
-    {
-      key: '1',
-      icon: <VideoCameraOutlined/>,
-      label: '视频修复',
-    },
-  ];
+  const onPrimary = (key: string) => {
+    if (key === "more") {
+      if (trayOpen) {
+        setTrayOpen(false);
+        return;
+      }
+      if (!MORE_KEYS.includes(current)) selectTool(lastMore);
+      else setTrayOpen(true);
+      return;
+    }
+    selectTool(key);
+  };
 
-  const firstMenuKey = menuItems[0].key;
-  const [currentMenu, setCurrentMenu] = useState(firstMenuKey);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [current]);
+
+  const isMoreTool = MORE_KEYS.includes(current);
+  const indicator = reduce ? { duration: 0 } : motionTokens.spring.morph;
 
   return (
-    <Layout style={{height: '100vh'}}>
-      <Sider style={{background: colorBgContainer, marginTop: 10, marginBottom: 16, borderRadius: borderRadiusLG}} width={160}
-             trigger={null} collapsible collapsed={collapsed}>
-        <Menu
-          selectedKeys={[currentMenu]}
-          onClick={(e) => setCurrentMenu(e.key)}
-          items={menuItems}
-        />
-      </Sider>
-      <Layout>
-        <Content style={{
-          margin: '10px 16px 16px 16px',
-          padding: 24,
-          background: colorBgContainer,
-          borderRadius: borderRadiusLG,
-          overflow: 'auto',
-        }}
-        >
-          {currentMenu === '8' && <ZipEncrypt/>}
-          {currentMenu === '7' && <WorldClock/>}
-          {currentMenu === '3' && <CcModelSwitch/>}
-          {currentMenu === '6' && <StatsDisplay/>}
-          {currentMenu === '5' && <FileShare/>}
-          {currentMenu === '4' && <JsonFormatter/>}
-          {currentMenu === '2' && <QrCodeGenerator/>}
-          {currentMenu === '1' && <FixVideoForm/>}
-        </Content>
-      </Layout>
-    </Layout>
+    <ToastProvider>
+      <div className="app-shell">
+        <header className="app-header">
+          <div className="brand">
+            <img className="brand-icon" src="/icon.png" alt="" aria-hidden="true" />
+            <span className="brand-name">哪吒</span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="设置"
+            aria-pressed={current === SETTINGS_KEY}
+            className="settings-trigger"
+            data-active={current === SETTINGS_KEY ? "" : undefined}
+            onClick={() => selectTool(SETTINGS_KEY)}
+          >
+            <SettingsIcon size={18} strokeWidth={1.75} />
+          </Button>
+        </header>
+
+        <div className="app-scroll" ref={scrollRef}>
+          {ALL_TOOLS.map((tool) =>
+            mounted.includes(tool.key) ? (
+              <div key={tool.key} className="app-page" hidden={current !== tool.key}>
+                <div className="page-frame">
+                  <tool.Component active={current === tool.key} />
+                </div>
+              </div>
+            ) : null,
+          )}
+          {mounted.includes(SETTINGS_KEY) ? (
+            <div className="app-page" hidden={current !== SETTINGS_KEY}>
+              <div className="page-frame">
+                <SettingsPage themeMode={mode} onThemeModeChange={setMode} />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="dock-stack">
+          <AnimatePresence initial={false}>
+            {trayOpen ? (
+              <motion.nav
+                key="tray"
+                className="dock-tray"
+                aria-label="更多工具"
+                initial={reduce ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduce ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
+                transition={reduce ? { duration: 0 } : motionTokens.spring.smooth}
+              >
+                <LayoutGroup id="tray">
+                  {MORE_TOOLS.map((tool) => {
+                    const active = current === tool.key;
+                    return (
+                      <button
+                        key={tool.key}
+                        type="button"
+                        className="tray-tab"
+                        data-active={active ? "" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => selectTool(tool.key)}
+                      >
+                        {active ? (
+                          <motion.span
+                            className="dock-indicator"
+                            layoutId="tray-indicator"
+                            transition={indicator}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span className="tray-tab-icon">{tool.icon}</span>
+                        <span className="tray-tab-label">{tool.label}</span>
+                      </button>
+                    );
+                  })}
+                </LayoutGroup>
+              </motion.nav>
+            ) : null}
+          </AnimatePresence>
+
+          <nav className="dock" aria-label="主导航">
+            <LayoutGroup id="dock">
+              {MAIN_TOOLS.map((tool) => {
+                const active = current === tool.key;
+                return (
+                  <button
+                    key={tool.key}
+                    type="button"
+                    className="dock-tab"
+                    data-active={active ? "" : undefined}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => onPrimary(tool.key)}
+                  >
+                    {active ? (
+                      <motion.span
+                        className="dock-indicator"
+                        layoutId="dock-indicator"
+                        transition={indicator}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="dock-tab-icon">{tool.icon}</span>
+                    <span className="dock-tab-label">{tool.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="dock-tab"
+                data-active={isMoreTool ? "" : undefined}
+                aria-current={isMoreTool ? "page" : undefined}
+                aria-expanded={trayOpen}
+                onClick={() => onPrimary("more")}
+              >
+                {isMoreTool ? (
+                  <motion.span
+                    className="dock-indicator"
+                    layoutId="dock-indicator"
+                    transition={indicator}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className="dock-tab-icon">
+                  <Ellipsis size={21} strokeWidth={1.75} />
+                </span>
+                <span className="dock-tab-label">更多</span>
+              </button>
+            </LayoutGroup>
+          </nav>
+        </div>
+      </div>
+    </ToastProvider>
   );
 }
 

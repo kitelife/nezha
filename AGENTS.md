@@ -2,46 +2,56 @@
 
 ## Project Structure & Module Organization
 
-NeZha (哪吒 / 小能手) is a Tauri v2 desktop app for video repair via `ffmpeg`. The frontend is React + TypeScript + Ant Design; the backend is Rust.
+NeZha (哪吒 / 小能手) is a MyGo desktop app: a Go backend (module `github.com/xiayf/nezha`, built on `github.com/egoist/mygo`) with a React + TypeScript + Vite frontend built from vendored [Arc (uiarc)](https://uiarc.dev) components. MyGo binds Go services to the page and generates the typed client.
 
 ```
+main.go               # App lifecycle, windows, tray, menu, service registration
+service_*.go          # Bound services: Video, Files, QrCode, Desktop, Share, Archive, Settings
+internal/
+  archive/            # 7z and AES-256 ZIP compression
+  cos/                # Tencent Cloud COS signing, upload, delete
+  execpath/           # Executable lookup with PATH fallbacks
+  ffmpeg/             # Repaired-file naming (修复后_<name>)
+  store/              # SQLite upload history (~/.x-nezha/db/fileshare.db)
 src/                  # Frontend (React + Vite)
-  App.tsx             # Main UI component
-  App.css             # Styles
-  main.tsx            # Entry point
-  assets/             # Static assets
-src-tauri/            # Backend (Rust / Tauri)
-  src/lib.rs          # Tauri commands (e.g. fix_video)
-  src/main.rs         # App entry point
-  capabilities/       # Tauri permission configs
-  icons/              # App icons
-  tauri.conf.json     # Tauri app configuration
-public/               # Vite public assets
+  main.tsx            # React entry
+  App.tsx             # Main shell and tool routing
+  mygo.ts             # Generated binding client; do not edit by hand
+  pages/              # One component per tool, plus Settings
+  components/         # Shared UI: ui.tsx, Toast.tsx
+  components/arc/     # Vendored Arc components + foundation.css design tokens
+  lib/                # errors.ts, theme.ts, markdown.ts, motion-tokens.ts
+public/               # guide.html, marked.min.js, assets, favicon
+resources/            # Build/runtime resources: icon.png, tray.png
+docs/                 # Design notes (NEPs)
+mygo.config.ts        # MyGo app configuration
+go.mod
 ```
 
 ## Build, Test, and Development Commands
 
-- `pnpm tauri dev` — Start the live dev environment (Vite dev server + Tauri window with hot reload).
-- `pnpm tauri build` — Build a production executable (runs `tsc && vite build` then compiles Rust).
-- `pnpm dev` — Run the Vite frontend only (no Tauri shell).
-- `pnpm build` — Type-check and bundle the frontend only (`tsc && vite build`).
+- `bun run dev` — `mygo dev`: generate `src/mygo.ts`, start Vite on `127.0.0.1:1420`, open the window.
+- `bun run build` — `mygo build`: build the production executable.
+- `bun run generate` — Regenerate the typed frontend client after changing bound services.
+- `bun run dev:web` — Vite frontend only.
+- `bun run build:web` / `bun run typecheck` — Frontend type check plus bundle (or check only).
+- `go test ./...` — Run Go tests.
 
-**Prerequisites:** Node.js, pnpm, Rust toolchain, and `ffmpeg` installed on `PATH`.
+**Prerequisites:** Bun 1.x, Go 1.27+, and `ffmpeg` on `PATH`. `7z` is optional. MyGo requires `CGO_ENABLED=0`.
 
 ## Coding Style & Naming Conventions
 
-- **TypeScript/React:** 2-space indentation, functional components with hooks, single-file components in `src/`.
-- **Rust:** Standard `rustfmt` formatting, Tauri commands annotated with `#[tauri::command]`, snake_case for functions and variables.
-- **Imports:** Group by external → internal; use named imports from Ant Design.
-- No linter is currently configured; follow existing patterns in the codebase.
+- **TypeScript/React:** 2-space indentation, functional components with hooks, single-file pages in `src/pages/`. Vendored Arc components live in `src/components/arc/<id>/` and are ours to edit.
+- **Go:** `gofmt` formatting; snake_case for unexported identifiers. Bound service methods are exported and become lowerCamelCase in the generated client (`Fix` → `fix`).
+- **Imports:** Group by external → internal. Import Arc components from `src/components/arc/<id>/<id>`; `@/*` maps to `src/*` in `tsconfig.json` and `vite.config.ts`.
+- Do not edit `src/mygo.ts`; change the Go service and run `bun run generate`.
+- No frontend linter is configured; follow existing patterns.
 
 ## Testing Guidelines
 
-No test framework is set up yet. When adding tests:
-
-- Frontend: prefer Vitest (already compatible with Vite).
-- Rust: use `cargo test` in `src-tauri/`.
-- Place Rust tests in the same file under `#[cfg(test)] mod tests`.
+- Go: place tests in the same package as `<name>_test.go`. Prefer stdlib-only packages (`internal/ffmpeg`, `internal/execpath`, `internal/cos`) for logic that can be tested without external tools.
+- Use `t.TempDir()` and `t.Setenv()` for filesystem and PATH tests; never touch the user's `~/.x-nezha` during tests.
+- Frontend: no test framework is set up yet; prefer Vitest if adding one.
 
 ## Commit & Pull Request Guidelines
 
@@ -51,7 +61,13 @@ No test framework is set up yet. When adding tests:
 
 ## Architecture Notes
 
-- The app exposes Rust functions to the frontend via Tauri's `invoke` IPC (e.g. `invoke("fix_video", {input, output})`).
-- The `fix_video` command shells out to `ffmpeg -y -i <input> -c copy <output>`; ensure `ffmpeg` is available at runtime.
-- Tauri plugins used: `dialog` (file picker), `os` (platform detection), `opener` (open URLs/files).
-- The Vite dev server runs on port `1420` (strict) as required by Tauri.
+- The shell in `src/App.tsx` uses a floating bottom dock: four primary tabs (`classics`, `share`, `qr`, `more`), with `more` opening a secondary tray (`video`, `zip`, `key`, `json`). Pages stay mounted and are toggled with `hidden`. Settings opens from the title-bar gear.
+- Arc components read semantic tokens from `src/components/arc/foundation.css`. Root `data-theme` (light/dark) and `data-accent` drive the palette; `useTheme` in `src/lib/theme.ts` resolves the system preference.
+- Frontend calls Go through the generated client in `src/mygo.ts` (e.g. `Video.fix(inputs, progress)`); errors reject and can be formatted with `errorMessage` from `src/lib/errors.ts`.
+- Long-running work streams progress through `mygo.Channel[T]`; pages construct one with `new Channel<T>(...)` from `mygo-runtime`.
+- File drops arrive via `onFileDrop` from `mygo-runtime`, which supplies absolute paths DOM events lack.
+- `Video.Fix` shells out to `ffmpeg -y -i <input> -c copy <output>` and writes `修复后_<name>` next to the input (`internal/ffmpeg`).
+- `Share` stores history in the existing SQLite database at `~/.x-nezha/db/fileshare.db` and reads COS settings from `~/.x-nezha/fileshare-cos.json`.
+- `Classics` reads `poetry.db` (located via `NEZHA_POETRY_DB`, `~/.x-nezha/`, app resources, the executable directory or the working directory). Dynasty and genre values are the browse tags; missing `pinyin` / `notes` / `translation` / `appreciation` are generated by the configured AI model and written back to the `poems` table (`internal/classics`). Works can be added and edited in-app through `Classics.Create` / `Classics.Update`; `Draft` content is stored line by line, and pinyin/translation must be empty or match the content line count.
+- `execpath` searches `PATH` first, then common install locations, and honors `NEZHA_FFMPEG` / `NEZHA_7Z` overrides.
+- The Vite dev server is pinned to `127.0.0.1:1420` (`strictPort`); `mygo.config.ts` `devUrl` must match.

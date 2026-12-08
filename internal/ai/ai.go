@@ -1,0 +1,594 @@
+// Package ai streams chat completions from a user-configured model service.
+// Both Anthropic's Messages API and the OpenAI-compatible chat completions
+// API are supported, which covers Anthropic, DeepSeek, Moonshot, Ollama and
+// most other providers.
+package ai
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/netproxy"
+)
+
+// The two wire formats a provider may speak.
+const (
+	StyleOpenAI    = "openai"
+	StyleAnthropic = "anthropic"
+)
+
+// Provider is one model service the user configured.
+type Provider struct {
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
+	Token   string `json:"token"`
+	Model   string `json:"model"`
+	Style   string `json:"style"`
+}
+
+// Config selects the provider a question goes to. Proxy overrides the system
+// and environment proxy when set, such as http://127.0.0.1:7897.
+type Config struct {
+	Providers   []Provider `json:"providers"`
+	ActiveIndex int        `json:"active_index"`
+	Proxy       string     `json:"proxy"`
+}
+
+// Message is one turn of a conversation: "user" or "assistant".
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Normalize trims the fields, drops empty provider slots and maps an unknown
+// style to the OpenAI format.
+func Normalize(cfg Config) Config {
+	out := Config{Proxy: strings.TrimSpace(cfg.Proxy)}
+	for _, p := range cfg.Providers {
+		p.Name = strings.TrimSpace(p.Name)
+		p.BaseURL = strings.TrimSpace(p.BaseURL)
+		p.Token = strings.TrimSpace(p.Token)
+		p.Model = strings.TrimSpace(p.Model)
+		p.Style = normalizeStyle(p.Style, p.BaseURL)
+		if p.BaseURL == "" && p.Model == "" {
+			continue
+		}
+		out.Providers = append(out.Providers, p)
+	}
+	out.ActiveIndex = cfg.ActiveIndex
+	if out.ActiveIndex < 0 || out.ActiveIndex >= len(out.Providers) {
+		out.ActiveIndex = 0
+	}
+	return out
+}
+
+func normalizeStyle(style, baseURL string) string {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case StyleAnthropic:
+		return StyleAnthropic
+	case StyleOpenAI:
+		return StyleOpenAI
+	}
+	if strings.Contains(strings.ToLower(baseURL), "anthropic.com") {
+		return StyleAnthropic
+	}
+	return StyleOpenAI
+}
+
+// Active returns the provider the user selected.
+func (cfg Config) Active() (Provider, error) {
+	if len(cfg.Providers) == 0 {
+		return Provider{}, errors.New("尚未配置 AI 模型，请先在设置中填写模型服务")
+	}
+	if cfg.ActiveIndex < 0 || cfg.ActiveIndex >= len(cfg.Providers) {
+		return Provider{}, errors.New("未选择可用的 AI 模型，请先在设置中选择")
+	}
+	p := cfg.Providers[cfg.ActiveIndex]
+	if p.BaseURL == "" || p.Model == "" {
+		return Provider{}, errors.New("当前 AI 模型配置不完整（接口地址 / 模型名），请先在设置中补全")
+	}
+	return p, nil
+}
+
+// Client asks configured model services and streams their answers.
+type Client struct {
+	http *http.Client
+
+	mu      sync.Mutex
+	proxied map[string]*http.Client
+}
+
+// NewClient follows the proxy configured in the environment (HTTPS_PROXY,
+// HTTP_PROXY and NO_PROXY), then the system proxy settings, as browsers do.
+func NewClient() *Client {
+	transport := netproxy.Transport()
+	systemProxy := transport.Proxy
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		if proxy, err := http.ProxyFromEnvironment(req); err != nil || proxy != nil {
+			return proxy, err
+		}
+		if systemProxy != nil {
+			return systemProxy(req)
+		}
+		return nil, nil
+	}
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	return &Client{http: &http.Client{Timeout: 5 * time.Minute, Transport: transport}}
+}
+
+// NewClientWithHTTP builds a client around an existing HTTP client, which
+// tests use to point the calls at a local server.
+func NewClientWithHTTP(client *http.Client) *Client {
+	return &Client{http: client}
+}
+
+// clientFor returns the HTTP client a request should use. An empty proxy keeps
+// the default client; a configured one is built on first use and cached.
+func (c *Client) clientFor(proxy string) (*http.Client, error) {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" {
+		return c.http, nil
+	}
+	u, err := parseProxyURL(proxy)
+	if err != nil {
+		return nil, err
+	}
+	key := u.String()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if client, ok := c.proxied[key]; ok {
+		return client, nil
+	}
+	base, _ := c.http.Transport.(*http.Transport)
+	if base == nil {
+		base = http.DefaultTransport.(*http.Transport)
+	}
+	transport := base.Clone()
+	transport.Proxy = http.ProxyURL(u)
+	client := &http.Client{Timeout: c.http.Timeout, Transport: transport}
+	if c.proxied == nil {
+		c.proxied = map[string]*http.Client{}
+	}
+	c.proxied[key] = client
+	return client, nil
+}
+
+// parseProxyURL accepts a full proxy URL or just host:port, defaulting to the
+// http scheme.
+func parseProxyURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("代理地址无效: %w", err)
+	}
+	if u.Host == "" {
+		return nil, errors.New("代理地址缺少主机名")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("代理地址协议不受支持: %s", u.Scheme)
+	}
+	return u, nil
+}
+
+// ValidateProxy checks a proxy address the client accepts. An empty address is
+// valid and means no dedicated proxy.
+func ValidateProxy(raw string) error {
+	_, err := parseProxyURL(raw)
+	return err
+}
+
+// Ask sends the conversation and hands every streamed text delta to send.
+func (c *Client) Ask(ctx context.Context, cfg Config, system string, history []Message, send func(string) error) error {
+	msgs, err := normalizeHistory(history)
+	if err != nil {
+		return err
+	}
+	cfg = Normalize(cfg)
+	p, err := cfg.Active()
+	if err != nil {
+		return err
+	}
+	client, err := c.clientFor(cfg.Proxy)
+	if err != nil {
+		return err
+	}
+	request := &Client{http: client}
+	switch p.Style {
+	case StyleAnthropic:
+		return request.anthropic(ctx, p, system, msgs, send)
+	default:
+		return request.openai(ctx, p, system, msgs, send)
+	}
+}
+
+// Complete sends one prompt and returns the whole reply instead of streaming
+// it to the page.
+func (c *Client) Complete(ctx context.Context, cfg Config, system, prompt string) (string, error) {
+	var out strings.Builder
+	if err := c.Ask(ctx, cfg, system, []Message{{Role: "user", Content: prompt}}, func(delta string) error {
+		out.WriteString(delta)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+// normalizeHistory drops empty turns, merges neighbors of the same role and
+// requires the conversation to end with the user's question.
+func normalizeHistory(history []Message) ([]Message, error) {
+	var msgs []Message
+	for _, m := range history {
+		role := strings.TrimSpace(m.Role)
+		content := strings.TrimSpace(m.Content)
+		if role != "user" && role != "assistant" {
+			return nil, fmt.Errorf("无效的对话角色: %q", m.Role)
+		}
+		if content == "" {
+			continue
+		}
+		if n := len(msgs); n > 0 && msgs[n-1].Role == role {
+			msgs[n-1].Content += "\n\n" + content
+			continue
+		}
+		msgs = append(msgs, Message{Role: role, Content: content})
+	}
+	if len(msgs) == 0 {
+		return nil, errors.New("对话为空")
+	}
+	if msgs[len(msgs)-1].Role != "user" {
+		return nil, errors.New("对话必须以用户的提问结尾")
+	}
+	return msgs, nil
+}
+
+// anthropicMessagesURL joins a base URL with the Messages API path,
+// tolerating bases that already end in /v1 or the full path.
+func anthropicMessagesURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/v1/messages") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/messages"
+	}
+	return base + "/v1/messages"
+}
+
+// openaiChatURL joins a base URL with the chat completions path, tolerating
+// bases that end in /v1 or the full path.
+func openaiChatURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/chat/completions") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/chat/completions"
+	}
+	return base + "/v1/chat/completions"
+}
+
+type anthropicEvent struct {
+	Type  string `json:"type"`
+	Delta struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"delta"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (c *Client) anthropic(ctx context.Context, p Provider, system string, msgs []Message, send func(string) error) error {
+	messages := make([]map[string]string, len(msgs))
+	for i, m := range msgs {
+		messages[i] = map[string]string{"role": m.Role, "content": m.Content}
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":      p.Model,
+		"max_tokens": 8192,
+		"stream":     true,
+		"system":     system,
+		"messages":   messages,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, anthropicMessagesURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("x-api-key", p.Token)
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	batch := newDeltaBatcher(send)
+	defer batch.Close()
+	forEachSSE(resp.Body, func(payload string) bool {
+		var ev anthropicEvent
+		if json.Unmarshal([]byte(payload), &ev) != nil {
+			return true
+		}
+		switch ev.Type {
+		case "content_block_delta":
+			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+				if err := batch.Add(ev.Delta.Text); err != nil {
+					return false
+				}
+			}
+		case "message_stop":
+			return false
+		case "error":
+			if ev.Error != nil {
+				batch.fail(errors.New(ev.Error.Message))
+			}
+			return false
+		}
+		return true
+	})
+	return batch.Close()
+}
+
+type openaiEvent struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (c *Client) openai(ctx context.Context, p Provider, system string, msgs []Message, send func(string) error) error {
+	messages := make([]map[string]string, 0, len(msgs)+1)
+	messages = append(messages, map[string]string{"role": "system", "content": system})
+	for _, m := range msgs {
+		messages = append(messages, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":    p.Model,
+		"stream":   true,
+		"messages": messages,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openaiChatURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	batch := newDeltaBatcher(send)
+	defer batch.Close()
+	forEachSSE(resp.Body, func(payload string) bool {
+		var ev openaiEvent
+		if json.Unmarshal([]byte(payload), &ev) != nil {
+			return true
+		}
+		if ev.Error != nil {
+			batch.fail(errors.New(ev.Error.Message))
+			return false
+		}
+		for _, choice := range ev.Choices {
+			if choice.Delta.Content != "" {
+				if err := batch.Add(choice.Delta.Content); err != nil {
+					return false
+				}
+			} else if choice.Message.Content != "" {
+				if err := batch.Add(choice.Message.Content); err != nil {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return batch.Close()
+}
+
+// do posts the request and turns a non-200 reply into a readable error.
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
+		return nil, fmt.Errorf("请求失败: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(msg, &e) == nil && e.Error.Message != "" {
+		return nil, fmt.Errorf("API 错误 (%s): %s", resp.Status, e.Error.Message)
+	}
+	return nil, fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
+}
+
+// forEachSSE reads a server-sent event stream and calls handle for each data
+// payload, stopping when handle returns false.
+func forEachSSE(r io.Reader, handle func(payload string) bool) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for scanner.Scan() {
+		line := scanner.Text()
+		data, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "" || data == "[DONE]" {
+			if data == "[DONE]" {
+				return
+			}
+			continue
+		}
+		if !handle(data) {
+			return
+		}
+	}
+}
+
+// The page is woken by every value a channel sends, so forwarding each token
+// as its own value costs an IPC round trip and a render per token. The
+// batcher coalesces deltas for a short window to keep the page smooth while
+// the answer still feels immediate.
+const (
+	deltaBatchBytes    = 2 << 10
+	deltaBatchInterval = 50 * time.Millisecond
+)
+
+type deltaBatcher struct {
+	send   func(string) error
+	sendMu sync.Mutex
+
+	mu      sync.Mutex
+	pending strings.Builder
+	err     error
+
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func newDeltaBatcher(send func(string) error) *deltaBatcher {
+	b := &deltaBatcher{send: send, stop: make(chan struct{}), done: make(chan struct{})}
+	go b.loop()
+	return b
+}
+
+func (b *deltaBatcher) loop() {
+	ticker := time.NewTicker(deltaBatchInterval)
+	defer ticker.Stop()
+	defer close(b.done)
+	for {
+		select {
+		case <-b.stop:
+			_ = b.flush()
+			return
+		case <-ticker.C:
+			if err := b.flush(); err != nil {
+				b.mu.Lock()
+				if b.err == nil {
+					b.err = err
+				}
+				b.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (b *deltaBatcher) Add(delta string) error {
+	if delta == "" {
+		return nil
+	}
+	b.mu.Lock()
+	if b.err != nil {
+		err := b.err
+		b.mu.Unlock()
+		return err
+	}
+	b.pending.WriteString(delta)
+	size := b.pending.Len()
+	b.mu.Unlock()
+	if size >= deltaBatchBytes {
+		return b.flush()
+	}
+	return nil
+}
+
+// fail records an error the stream reported, so Close returns it.
+func (b *deltaBatcher) fail(err error) {
+	b.mu.Lock()
+	if b.err == nil {
+		b.err = err
+	}
+	b.mu.Unlock()
+}
+
+func (b *deltaBatcher) flush() error {
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+
+	b.mu.Lock()
+	if b.err != nil {
+		err := b.err
+		b.mu.Unlock()
+		return err
+	}
+	if b.pending.Len() == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	text := b.pending.String()
+	b.pending.Reset()
+	b.mu.Unlock()
+
+	if err := b.send(text); err != nil {
+		b.fail(err)
+		return err
+	}
+	return nil
+}
+
+func (b *deltaBatcher) Close() error {
+	b.closeOnce.Do(func() {
+		close(b.stop)
+		<-b.done
+		b.closeErr = b.flush()
+		if b.closeErr == nil {
+			b.mu.Lock()
+			b.closeErr = b.err
+			b.mu.Unlock()
+		}
+	})
+	return b.closeErr
+}

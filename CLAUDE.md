@@ -4,52 +4,66 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-NeZha (哪吒) is a Tauri v2 desktop utility app. Window title: "小能手". App identifier: `com.xiayf.nezha`.
+NeZha (哪吒) is a MyGo desktop utility app. Window title: "小能手". App identifier: `com.xiayf.nezha`. The backend is Go (github.com/egoist/mygo); the frontend is React 19 + TypeScript + Vite 7 using the [Arc (uiarc)](https://uiarc.dev) component library, vendored under `src/components/arc` and themed by `foundation.css`.
 
 ## Commands
 
-- `pnpm tauri dev` — Full dev environment (Vite on port 1420 + Tauri window, hot reload).
-- `pnpm tauri build` — Production build (runs `tsc && vite build`, then compiles Rust).
-- `pnpm dev` — Frontend-only Vite dev server (no Tauri shell).
-- `cargo test` in `src-tauri/` — Run Rust unit tests. Tests live in `lib.rs` under `#[cfg(test)] mod tests`.
+- `bun run dev` — `mygo dev`: regenerate `src/mygo.ts`, start Vite on `127.0.0.1:1420`, open the window.
+- `bun run build` — `mygo build`: production executable.
+- `bun run generate` — Regenerate the typed client after changing bound services.
+- `bun run dev:web` — Frontend-only Vite dev server.
+- `bun run build:web` / `bun run typecheck` — Frontend type check + bundle (or check only).
+- `go test ./...` — Go tests.
 
-Prerequisites: Node.js, pnpm, Rust toolchain, `ffmpeg` on `PATH`.
+Prerequisites: Bun 1.x, Go 1.21+, `ffmpeg` on `PATH`; `7z` optional. MyGo builds with `CGO_ENABLED=0`.
 
 ## Architecture
 
 ```
-Frontend (React 19 + TypeScript + Vite 7 + Ant Design 5)
+Frontend (React + TypeScript + Vite + Arc/uiarc)
     │
-    │  invoke("command_name", { args })   ← @tauri-apps/api/core
+    │  generated client in src/mygo.ts  ← mygo-runtime
     ▼
-Backend (Rust, src-tauri/src/lib.rs)
+Backend (Go, package main)
     │
-    ├── ffmpeg (shelled out via std::process::Command)
-    └── ~/.x-nezha/   (app config directory, auto-created)
-        └── cc_model_providers.json
+    ├── mygo.Bind services (service_*.go)
+    ├── ffmpeg / 7z (shelled out via os/exec)
+    └── ~/.x-nezha/   (legacy data directory, auto-created)
+        ├── fileshare-cos.json
+        └── db/fileshare.db
 ```
 
-**IPC pattern:** All frontend↔backend communication goes through Tauri's `invoke()`. Rust commands are annotated with `#[tauri::command]` and registered in the `generate_handler![]` macro in `lib.rs`. Command names in `invoke()` use `snake_case` matching the Rust function name exactly.
+**UI kit:** Arc components are vendored source under `src/components/arc/<id>/` (Button, Input, Textarea, Select, Switch, Dialog, ToastStack, SegmentedControl, ChipGroup, EmptyState, Progress, PasswordField, SearchField, ...). They read semantic CSS variables from `src/components/arc/foundation.css`; `src/lib/motion-tokens.ts` holds the shared motion presets. Vendored files are ours to edit, but prefer changing tokens over hard-coded colors. The `@/*` alias maps to `src/*` in both `tsconfig.json` and `vite.config.ts`.
 
-**Menu routing:** `App.tsx` uses a `currentMenu` state string (`'1'`, `'2'`, `'3'`) to conditionally render feature components — no router library. Each feature is a single-file component in `src/`.
+**IPC pattern:** Services in `service_*.go` are registered with `mygo.Bind(...)` in `main.go`. Exported methods become lowerCamelCase functions in `src/mygo.ts` (`Fix` → `Video.fix`). Go errors reject the page promise with `CallError`; format them with `errorMessage` from `src/errors.ts`.
 
-**Tauri capabilities** are declared in `src-tauri/capabilities/default.json`. When adding a new Tauri plugin, add its permission there and register the plugin init in `lib.rs` `run()`.
+**Streaming:** long-running methods take `*mygo.Channel[T]`; the page constructs `new Channel<T>((value) => ...)` from `mygo-runtime`. Closing the channel cancels the method context.
 
-**Vite dev server must run on port 1420** — `tauri.conf.json` sets `devUrl: "http://localhost:1420"` strictly.
+**Drag and drop:** use `onFileDrop` from `mygo-runtime`; DOM drop events do not carry absolute paths.
+
+**Navigation:** `App.tsx` renders a floating bottom dock with four primary tabs (`classics`, `share`, `qr`, `more`) and a settings gear in the title bar. The `more` tab opens a secondary tray (`video`, `zip`, `key`, `json`); tab icons sit above their labels. Pages stay mounted and are hidden with the `hidden` attribute — no router library. The native menu opens the guide window from Go (`openGuideWindow` in `main.go`).
+
+**Do not edit `src/mygo.ts`:** change the Go service, then run `bun run generate`.
+
+**Vite dev server** is pinned to `127.0.0.1:1420` with `strictPort`; `mygo.config.ts` `devUrl` must match.
 
 ## Current Features
 
-| Menu key | Component | Rust commands used |
-|----------|-----------|-------------------|
-| `1` — 视频修复 | `FixVideoForm` (in `App.tsx`) | `fix_video` — shells out to `ffmpeg -y -i <in> -c copy <out>` |
-| `2` — 二维码生成 | `QrCodeGenerator.tsx` | `save_image` — decodes base64 PNG and writes to disk |
-| `3` — CC模型切换 | `CcModelSwitch.tsx` | `read_cc_model_providers`, `save_cc_model_providers`, `switch_cc_model_provider`, `get_current_cc_model_provider` |
-
-**CC model switching** reads/writes `~/.claude/settings.json` directly — it replaces the `env.ANTHROPIC_*` keys with values from the selected provider. The current provider is detected by matching `ANTHROPIC_BASE_URL`.
+| Dock key | Component | Go service methods |
+|----------|-----------|--------------------|
+| `classics` — 古文赏析 | `Classics.tsx` | `Classics.tags/random/get/search/create/update/generateAids/ask`, `Settings.load` |
+| `share` — 文件分享 | `FileShare.tsx` | `Share.upload/list/delete`, `Files.pickFile` |
+| `qr` — 二维码生成 | `QrCodeGenerator.tsx` | `QrCode.save` (dialog + PNG write), `Desktop.copyImage` |
+| `video` (更多) — 视频修复 | `VideoFix.tsx` | `Video.fix` — `ffmpeg -y -i <in> -c copy <out>`, streams `FixProgress` |
+| `zip` (更多) — 压缩加密 | `ZipEncrypt.tsx` | `Archive.detect7z/compress`, `Files.pickFile/pickFolder`, `Desktop.openFolder` |
+| `key` (更多) — 应用密钥 | `SecretHash.tsx` | `Desktop.copyText` |
+| `json` (更多) — JSON 格式化 | `JsonFormatter.tsx` | `Desktop.copyText` |
+| `settings` — 设置 | `Settings.tsx` | `Settings.load/save`, `Files.pickFile` |
 
 ## Conventions
 
-- UI text is in Chinese; error/warning messages shown via `message.useMessage()` from Ant Design.
-- Frontend components: single-file in `src/`, 2-space indent, functional components with hooks.
-- Rust: `rustfmt` formatting, new commands go in `lib.rs` (single file), register in `generate_handler![]`.
+- UI text is in Chinese; report results and errors with `useToast().show(kind, text)` from `src/components/Toast.tsx` (backed by the Arc ToastStack).
+- Frontend pages are single-file components in `src/pages/`; vendored Arc components live in `src/components/arc/`. 2-space indent, functional components with hooks.
+- Go: `gofmt`; bound services live in `service_*.go` under `package main`; logic that can be tested alone goes in `internal/`.
+- Tests: `<name>_test.go` in the same package, using `t.TempDir()`/`t.Setenv()`.
 - Commit messages: brief, Chinese or English.
