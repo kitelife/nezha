@@ -128,15 +128,19 @@ function JsonFormatter() {
 
       <div className="json-grid">
         <section className="json-pane">
-          <Textarea
-            className="mono"
-            label="输入"
-            value={input}
-            onChange={(event) => setInput(event.currentTarget.value)}
-            placeholder='输入 JSON 字符串，例如：{"name":"foo","value":3.14}'
-            rows={16}
-            spellCheck={false}
-          />
+          <div className="json-pane-head">
+            <h2>输入</h2>
+          </div>
+          <div className="json-input-wrap">
+            <Textarea
+              className="mono"
+              label="JSON 输入"
+              value={input}
+              onChange={(event) => setInput(event.currentTarget.value)}
+              placeholder='输入 JSON 字符串，例如：{"name":"foo","value":3.14}'
+              spellCheck={false}
+            />
+          </div>
         </section>
 
         <section className="json-pane">
