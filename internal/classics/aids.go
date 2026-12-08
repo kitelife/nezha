@@ -7,11 +7,19 @@ import (
 	"strings"
 )
 
-// AidsSystemPrompt keeps the model focused on returning the JSON contract.
-const AidsSystemPrompt = "你是一位精通中国古代文学、训诂与汉语音韵的学者。请严格按用户要求返回 JSON，不要输出思考过程或任何 JSON 以外的文字。"
+// AidsSystemPrompt defines the role and the JSON contract. The model only sees
+// this prompt plus one user message, so the required fields and their shapes
+// are spelled out here instead of being implied.
+const AidsSystemPrompt = `你是一位精通中国古代文学、训诂与汉语音韵的学者，正在为古诗文生成学习资料。
+请只返回一个 JSON 对象，不要输出思考过程、Markdown 代码块或 JSON 以外的任何文字。对象包含且仅包含以下字段：
+- "pinyin"：字符串数组，长度必须与用户给出的原文行数完全一致，逐行给出带声调的汉语拼音，音节之间用空格分隔，不加标点。
+- "notes"：字符串数组，解释生僻字词、典故、地名与人名，每条写成“词语：解释”，只保留确有必要的条目。
+- "translation"：字符串数组，长度必须与用户给出的原文行数完全一致，逐行给出通顺的现代汉语翻译。
+- "appreciation"：字符串，完整的赏析，分 2 到 4 段，段落之间用两个换行分隔，结合章法、意象、情感与文学史地位，避免空泛套话。
+不要添加上述四个字段以外的字段，也不要遗漏其中任何一个。`
 
-// AidsPrompt asks the model for pinyin, notes, translation and appreciation
-// for one work, one entry per displayed line where a per-line result applies.
+// AidsPrompt supplies the work and its line-by-line original text; the output
+// schema lives in AidsSystemPrompt.
 func AidsPrompt(w Work) string {
 	var b strings.Builder
 	b.WriteString("请为下面这篇作品生成学习资料。\n\n")
@@ -29,13 +37,7 @@ func AidsPrompt(w Work) string {
 	for i, line := range w.Content {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, line)
 	}
-	b.WriteString(`
-请只返回一个 JSON 对象，字段如下：
-- "pinyin": 字符串数组，长度必须与原文行数完全一致，逐行给出带声调的汉语拼音，标点使用中文标点；生僻多音字按作品语境注音。
-- "notes": 字符串数组，解释生僻字词、典故、地名与人名，每条格式为“词语：解释”；只解释确有必要的条目。
-- "translation": 字符串数组，长度必须与原文行数完全一致，逐行给出通顺的现代汉语翻译。
-- "appreciation": 字符串，完整的赏析，分 2 到 4 段，段落之间用两个换行分隔，结合章法、意象、情感与文学史地位，避免空泛套话。
-只输出这个 JSON 对象，不要使用 Markdown 代码块，不要添加注释或多余字段。`)
+	b.WriteString("\n请按系统要求返回包含四个字段的 JSON。")
 	return b.String()
 }
 
