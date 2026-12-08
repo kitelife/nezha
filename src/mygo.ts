@@ -244,12 +244,21 @@ export const Classics = {
    * row. Reading aids are saved as entered and are not generated here.
    */
   create: bind<[Draft], Work>("Classics.Create", (draft: Draft) => [draft]),
-  /** Get returns one work by id, generating and caching missing reading aids. */
+  /**
+   * GenerateAids fills missing reading aids through the configured AI model and
+   * returns the stored row. Called by the page after it has shown the original
+   * text, so the aids appear once generation finishes.
+   */
+  generateAids: bind<[number], Work>("Classics.GenerateAids", (id: number) => [id]),
+  /**
+   * Get returns one work by id as stored, leaving reading aids to GenerateAids
+   * so the page can show the original text first.
+   */
   get: bind<[number], Work>("Classics.Get", (id: number) => [id]),
   /**
    * Random returns a random work matching the dynasty and genre tags, avoiding
-   * excludeID when the set has another work. Either tag may be empty. Missing
-   * reading aids are generated when possible.
+   * excludeID when the set has another work. Either tag may be empty. The stored
+   * row is returned as-is; the page generates missing aids in the background.
    */
   random: bind<[string, string, number], Work>("Classics.Random", (dynasty: string, genre: string, excludeID: number) => [dynasty, genre, excludeID]),
   /** Search matches the keyword against author and title. */

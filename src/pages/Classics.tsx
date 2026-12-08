@@ -115,6 +115,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const [qaOpen, setQaOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingText, setLoadingText] = useState("正在取出名篇…");
+  const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
   const [query, setQuery] = useState("");
@@ -162,6 +163,28 @@ export default function Classics({ active = true }: { active?: boolean }) {
     setWork(next);
     setMessages([]);
     setShowPinyin(next.pinyin.length === next.content.length && next.pinyin.length > 0);
+  };
+
+  // generateAids fills pinyin, notes, translation and appreciation with the AI
+  // model after the original text is already on screen. The result is applied
+  // only when the same work is still selected.
+  const generateAids = async (target: Work) => {
+    if (!needsAids(target)) return;
+    const token = requestRef.current;
+    setGenerating(true);
+    try {
+      const updated = await ClassicsApi.generateAids(target.id);
+      if (token !== requestRef.current) return;
+      setWork((prev) => (prev && prev.id === updated.id ? updated : prev));
+      if (updated.pinyin.length === updated.content.length && updated.pinyin.length > 0) {
+        setShowPinyin(true);
+      }
+    } catch (e) {
+      if (token !== requestRef.current) return;
+      toast.show("error", `AI 生成失败：${errorMessage(e)}`);
+    } finally {
+      if (token === requestRef.current) setGenerating(false);
+    }
   };
 
   const refreshTags = async () => {
@@ -243,12 +266,14 @@ export default function Classics({ active = true }: { active?: boolean }) {
     async (next: TagFilter, exclude: number) => {
       const token = ++requestRef.current;
       setFilter(next);
-      beginLoading("正在取出名篇…", "AI 正在生成注释、拼音、译文与赏析…");
+      setGenerating(false);
+      beginLoading("正在取出名篇…");
       setError("");
       try {
         const picked = await ClassicsApi.random(next.dynasty, next.genre, exclude);
         if (token !== requestRef.current) return;
         applyWork(picked);
+        void generateAids(picked);
       } catch (e) {
         if (token !== requestRef.current) return;
         const message = errorMessage(e);
@@ -265,12 +290,14 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const open = useCallback(
     async (id: number) => {
       const token = ++requestRef.current;
-      beginLoading("正在加载作品…", "AI 正在生成注释、拼音、译文与赏析…");
+      setGenerating(false);
+      beginLoading("正在加载作品…");
       setError("");
       try {
         const picked = await ClassicsApi.get(id);
         if (token !== requestRef.current) return;
         applyWork(picked);
+        void generateAids(picked);
       } catch (e) {
         if (token !== requestRef.current) return;
         const message = errorMessage(e);
@@ -327,15 +354,13 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const selectTag = (tag: Tag) => {
     const next = tag.kind === "genre" ? { ...filter, genre: tag.value } : { ...filter, dynasty: tag.value };
     if (next.dynasty === filter.dynasty && next.genre === filter.genre) return;
-    stopAsking();
-    void draw(next, 0);
+    setFilter(next);
   };
 
   const clearFilter = (kind: string) => {
     const next = kind === "genre" ? { ...filter, genre: "" } : { ...filter, dynasty: "" };
     if (next.dynasty === filter.dynasty && next.genre === filter.genre) return;
-    stopAsking();
-    void draw(next, 0);
+    setFilter(next);
   };
 
   const nextWork = () => {
@@ -693,16 +718,18 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
             {aidsMissing && !loading ? (
               <div className="classics-hint">
-                <InfoIcon />
+                {generating ? <Spinner aria-label="AI 生成中" /> : <InfoIcon />}
                 <span>
-                  {aiConfigured === false
-                    ? "poems 表中还没有这篇的注释、拼音、译文与赏析；在「设置 · AI 模型」中配置模型后会自动生成并缓存。"
-                    : aiConfigured === true
-                      ? "这篇的注释、拼音、译文与赏析尚未生成完整，AI 调用可能失败了，可重试。"
-                      : "正在检查 AI 模型配置…"}
+                  {generating
+                    ? "原文已先呈现；AI 正在后台补充拼音、注释、译文与赏析，完成后会自动更新。"
+                    : aiConfigured === false
+                      ? "poems 表中还没有这篇的注释、拼音、译文与赏析；在「设置 · AI 模型」中配置模型后会自动生成并缓存。"
+                      : aiConfigured === true
+                        ? "这篇的注释、拼音、译文与赏析尚未生成完整，AI 调用可能失败了，可重试。"
+                        : "正在检查 AI 模型配置…"}
                 </span>
-                {aiConfigured === true ? (
-                  <Button variant="glass" size="sm" onClick={() => void open(work.id)}>
+                {!generating && aiConfigured === true ? (
+                  <Button variant="glass" size="sm" onClick={() => void generateAids(work)}>
                     重试生成
                   </Button>
                 ) : null}

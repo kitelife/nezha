@@ -101,22 +101,30 @@ func (Classics) Tags() ([]classics.Tag, error) {
 }
 
 // Random returns a random work matching the dynasty and genre tags, avoiding
-// excludeID when the set has another work. Either tag may be empty. Missing
-// reading aids are generated when possible.
+// excludeID when the set has another work. Either tag may be empty. The stored
+// row is returned as-is; the page generates missing aids in the background.
 func (Classics) Random(dynasty string, genre string, excludeID int64) (classics.Work, error) {
 	lib, err := classicsLib()
 	if err != nil {
 		return classics.Work{}, err
 	}
-	w, err := lib.Random(strings.TrimSpace(dynasty), strings.TrimSpace(genre), excludeID)
+	return lib.Random(strings.TrimSpace(dynasty), strings.TrimSpace(genre), excludeID)
+}
+
+// Get returns one work by id as stored, leaving reading aids to GenerateAids
+// so the page can show the original text first.
+func (Classics) Get(id int64) (classics.Work, error) {
+	lib, err := classicsLib()
 	if err != nil {
 		return classics.Work{}, err
 	}
-	return ensureAids(lib, w), nil
+	return lib.Get(id)
 }
 
-// Get returns one work by id, generating and caching missing reading aids.
-func (Classics) Get(id int64) (classics.Work, error) {
+// GenerateAids fills missing reading aids through the configured AI model and
+// returns the stored row. Called by the page after it has shown the original
+// text, so the aids appear once generation finishes.
+func (Classics) GenerateAids(id int64) (classics.Work, error) {
 	lib, err := classicsLib()
 	if err != nil {
 		return classics.Work{}, err
@@ -175,9 +183,9 @@ func (Classics) Ask(ctx context.Context, workID int64, history []ai.Message, out
 	return classicsChatClient().Ask(ctx, cfg, classicsSystemPrompt(work), history, out.Send)
 }
 
-// ensureAids fills the missing reading aids in the background of a selection.
-// A failure is logged and the work is returned without them; the page still
-// shows the original text and can retry.
+// ensureAids fills the missing reading aids for a selected work. A failure is
+// logged and the work is returned without them; the page still shows the
+// original text and can retry.
 func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 	if !w.NeedsAids() {
 		return w
