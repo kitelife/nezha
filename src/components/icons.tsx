@@ -26,6 +26,27 @@ export function VideoIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function RefreshIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+      <path d="M3 21v-5h5" />
+    </Svg>
+  );
+}
+
+export function BookIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Svg {...props}>
+      <path d="M12 7v14" />
+      <path d="M3 18a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3Z" />
+      <path d="M21 18a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-5a3 3 0 0 0-3 3v14a3 3 0 0 1 3-3Z" />
+    </Svg>
+  );
+}
+
 export function QrIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <Svg {...props}>
@@ -114,6 +135,15 @@ export function CopyIcon(props: SVGProps<SVGSVGElement>) {
     <Svg {...props}>
       <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
       <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </Svg>
+  );
+}
+
+export function EditIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Svg {...props}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
     </Svg>
   );
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/xiayf/nezha/internal/ai"
 	"github.com/xiayf/nezha/internal/cos"
 	"github.com/xiayf/nezha/internal/execpath"
 )
@@ -19,10 +20,28 @@ const (
 	cosConfigName    = "fileshare-cos.json"
 )
 
-// ToolSettings is the optional executable paths for the tools.
+// AIProviderSettings is one model service used by the classics Q&A.
+type AIProviderSettings struct {
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
+	Token   string `json:"token"`
+	Model   string `json:"model"`
+	Style   string `json:"style"`
+}
+
+// AISettings selects the model service questions are sent to. Proxy is an
+// optional HTTP proxy for model requests, such as http://127.0.0.1:7897.
+type AISettings struct {
+	Providers   []AIProviderSettings `json:"providers"`
+	ActiveIndex int                  `json:"active_index"`
+	Proxy       string               `json:"proxy"`
+}
+
+// ToolSettings is the optional executable paths and model configuration.
 type ToolSettings struct {
-	FFmpegPath   string `json:"ffmpeg_path"`
-	SevenZipPath string `json:"seven_zip_path"`
+	FFmpegPath   string     `json:"ffmpeg_path"`
+	SevenZipPath string     `json:"seven_zip_path"`
+	AI           AISettings `json:"ai"`
 }
 
 // COSSettings is the editable Tencent Cloud COS configuration.
@@ -39,6 +58,7 @@ type SettingsData struct {
 	FFmpegPath   string      `json:"ffmpeg_path"`
 	SevenZipPath string      `json:"seven_zip_path"`
 	COS          COSSettings `json:"cos"`
+	AI           AISettings  `json:"ai"`
 }
 
 // Settings exposes the app and tool configuration to the page, so users do
@@ -60,6 +80,7 @@ func (Settings) Load() (SettingsData, error) {
 		FFmpegPath:   tools.FFmpegPath,
 		SevenZipPath: tools.SevenZipPath,
 		COS:          cosConfig,
+		AI:           normalizeAISettings(tools.AI),
 	}, nil
 }
 
@@ -69,12 +90,16 @@ func (Settings) Save(data SettingsData) error {
 	tools := ToolSettings{
 		FFmpegPath:   strings.TrimSpace(data.FFmpegPath),
 		SevenZipPath: strings.TrimSpace(data.SevenZipPath),
+		AI:           normalizeAISettings(data.AI),
 	}
 	if tools.FFmpegPath != "" && !execpath.IsExecutable(tools.FFmpegPath) {
 		return fmt.Errorf("ffmpeg 路径不可执行: %s", tools.FFmpegPath)
 	}
 	if tools.SevenZipPath != "" && !execpath.IsExecutable(tools.SevenZipPath) {
 		return fmt.Errorf("7z 路径不可执行: %s", tools.SevenZipPath)
+	}
+	if err := ai.ValidateProxy(tools.AI.Proxy); err != nil {
+		return err
 	}
 	cosConfig, err := normalizeCOSSettings(data.COS)
 	if err != nil {
@@ -84,6 +109,37 @@ func (Settings) Save(data SettingsData) error {
 		return err
 	}
 	return writeCOSSettings(cosConfig)
+}
+
+// normalizeAISettings trims the provider fields, drops empty slots and keeps
+// the active index in range, so a hand-edited settings file stays usable.
+func normalizeAISettings(cfg AISettings) AISettings {
+	out := AISettings{Providers: []AIProviderSettings{}, Proxy: strings.TrimSpace(cfg.Proxy)}
+	for _, p := range cfg.Providers {
+		p.Name = strings.TrimSpace(p.Name)
+		p.BaseURL = strings.TrimSpace(p.BaseURL)
+		p.Token = strings.TrimSpace(p.Token)
+		p.Model = strings.TrimSpace(p.Model)
+		p.Style = strings.TrimSpace(p.Style)
+		if p.BaseURL == "" && p.Model == "" {
+			continue
+		}
+		switch p.Style {
+		case "anthropic", "openai":
+		default:
+			if strings.Contains(strings.ToLower(p.BaseURL), "anthropic.com") {
+				p.Style = "anthropic"
+			} else {
+				p.Style = "openai"
+			}
+		}
+		out.Providers = append(out.Providers, p)
+	}
+	out.ActiveIndex = cfg.ActiveIndex
+	if out.ActiveIndex < 0 || out.ActiveIndex >= len(out.Providers) {
+		out.ActiveIndex = 0
+	}
+	return out
 }
 
 // loadToolSettings reads settings.json. A missing file is not an error.

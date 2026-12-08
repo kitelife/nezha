@@ -16,6 +16,7 @@ import {
   SidebarTrigger,
 } from "glisse";
 
+import Classics from "./pages/Classics";
 import VideoFix from "./pages/VideoFix";
 import QrCodeGenerator from "./pages/QrCodeGenerator";
 import FileShare from "./pages/FileShare";
@@ -25,6 +26,7 @@ import SecretHash from "./pages/SecretHash";
 import SettingsPage, { type ThemeMode } from "./pages/Settings";
 import { ToastProvider } from "./components/Toast";
 import {
+  BookIcon,
   CodeIcon,
   KeyIcon,
   QrIcon,
@@ -44,6 +46,7 @@ interface Tool {
 }
 
 const TOOLS: Tool[] = [
+  { key: "classics", label: "古文赏析", icon: <BookIcon />, Component: Classics },
   { key: "video", label: "视频修复", icon: <VideoIcon />, Component: VideoFix },
   { key: "share", label: "文件分享", icon: <ShareIcon />, Component: FileShare },
   { key: "zip", label: "压缩加密", icon: <ZipIcon />, Component: ZipEncrypt },

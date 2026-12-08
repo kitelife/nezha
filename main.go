@@ -46,6 +46,7 @@ func main() {
 	mygo.Bind(NewShare())
 	mygo.Bind(Archive{})
 	mygo.Bind(Settings{})
+	mygo.Bind(Classics{})
 
 	app.WhenReady(func() {
 		app.SetMenu(buildMenu())

@@ -4,6 +4,25 @@ import { bind, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
+/** AIProviderSettings is one model service used by the classics Q&A. */
+export interface AIProviderSettings {
+  name: string;
+  base_url: string;
+  token: string;
+  model: string;
+  style: string;
+}
+
+/**
+ * AISettings selects the model service questions are sent to. Proxy is an
+ * optional HTTP proxy for model requests, such as http://127.0.0.1:7897.
+ */
+export interface AISettings {
+  providers: AIProviderSettings[];
+  active_index: number;
+  proxy: string;
+}
+
 /** COSSettings is the editable Tencent Cloud COS configuration. */
 export interface COSSettings {
   secret_id: string;
@@ -21,6 +40,24 @@ export interface CompressRequest {
   use7z: boolean;
 }
 
+/**
+ * Draft is the editable content of a work, used when creating or updating a
+ * row. Content, Pinyin, Notes and Translation hold one entry per line; Pinyin
+ * and Translation may be empty, but when present their line count must match
+ * the content.
+ */
+export interface Draft {
+  title: string;
+  dynasty: string;
+  author: string;
+  genre: string;
+  content: string[];
+  pinyin: string[];
+  notes: string[];
+  translation: string[];
+  appreciation: string;
+}
+
 /** FixProgress reports how many files a Fix call has handled. */
 export interface FixProgress {
   done: number;
@@ -36,11 +73,35 @@ export interface FixResult {
   error?: string;
 }
 
+/** Hit is a search result: enough to pick a work without loading its aids. */
+export interface Hit {
+  id: number;
+  title: string;
+  dynasty: string;
+  author: string;
+  genre: string;
+  excerpt: string;
+}
+
+/** Message is one turn of a conversation: "user" or "assistant". */
+export interface Message {
+  role: string;
+  content: string;
+}
+
 /** SettingsData is everything the settings page reads and writes. */
 export interface SettingsData {
   ffmpeg_path: string;
   seven_zip_path: string;
   cos: COSSettings;
+  ai: AISettings;
+}
+
+/** Tag is one distinct value of the dynasty or genre column with its poem count. */
+export interface Tag {
+  kind: string;
+  value: string;
+  count: number;
 }
 
 /** UploadedFile is one row of the upload history. */
@@ -50,6 +111,23 @@ export interface UploadedFile {
   size: number;
   url: string;
   upload_time: string;
+}
+
+/**
+ * Work is one poem with its reading aids. Empty Pinyin, Notes, Translation or
+ * Appreciation means the database has not cached that piece of material yet.
+ */
+export interface Work {
+  id: number;
+  title: string;
+  dynasty: string;
+  author: string;
+  genre: string;
+  content: string[];
+  pinyin: string[];
+  notes: string[];
+  translation: string[];
+  appreciation: string;
 }
 
 // ---- Services ----
@@ -146,4 +224,38 @@ export const Settings = {
    * lookup, and an empty COS section removes the COS configuration.
    */
   save: bind<[SettingsData], void>("Settings.Save", (data: SettingsData) => [data]),
+} as const;
+
+/**
+ * Classics serves the poetry library stored in poetry.db and answers questions
+ * about a work through the user's configured model service. Missing pinyin,
+ * notes, translations and appreciations are generated once and cached back
+ * into the database.
+ */
+export const Classics = {
+  /**
+   * Ask answers a question about one work, streaming the answer through out.
+   * The work's available text, notes, translation and appreciation are put in
+   * the system prompt, and the model is asked not to invent beyond them.
+   */
+  ask: bind<[number, Message[], Channel<string>], void>("Classics.Ask", (workID: number, history: Message[], out: Channel<string>) => [workID, history, out]),
+  /**
+   * Create adds a manually entered work to the library and returns the stored
+   * row. Reading aids are saved as entered and are not generated here.
+   */
+  create: bind<[Draft], Work>("Classics.Create", (draft: Draft) => [draft]),
+  /** Get returns one work by id, generating and caching missing reading aids. */
+  get: bind<[number], Work>("Classics.Get", (id: number) => [id]),
+  /**
+   * Random returns a random work matching the dynasty and genre tags, avoiding
+   * excludeID when the set has another work. Either tag may be empty. Missing
+   * reading aids are generated when possible.
+   */
+  random: bind<[string, string, number], Work>("Classics.Random", (dynasty: string, genre: string, excludeID: number) => [dynasty, genre, excludeID]),
+  /** Search matches the keyword against author and title. */
+  search: bind<[string], Hit[]>("Classics.Search", (keyword: string) => [keyword]),
+  /** Tags lists the dynasty and genre values used as browsing labels. */
+  tags: bind<[], Tag[]>("Classics.Tags", () => []),
+  /** Update saves edits to an existing work and returns the stored row. */
+  update: bind<[number, Draft], Work>("Classics.Update", (id: number, draft: Draft) => [id, draft]),
 } as const;

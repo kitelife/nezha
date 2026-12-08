@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { Button, Input, SegmentedControl, Spinner } from "glisse";
+import { Button, Input, SegmentedControl, Select, Spinner } from "glisse";
 
 import { Files, Settings as SettingsApi } from "../mygo";
-import type { COSSettings, SettingsData } from "../mygo";
+import type { AIProviderSettings, COSSettings, SettingsData } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { useToast } from "../components/Toast";
 import { ToolHeader } from "../components/ui";
-import { FolderIcon, WarningIcon } from "../components/icons";
+import { FolderIcon, PlusIcon, TrashIcon, WarningIcon } from "../components/icons";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -46,6 +46,43 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
 
   const updateCOS = (patch: Partial<COSSettings>) => {
     setData((prev) => (prev ? { ...prev, cos: { ...prev.cos, ...patch } } : prev));
+  };
+
+  const updateAI = (patch: Partial<SettingsData["ai"]>) => {
+    setData((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
+  };
+
+  const updateProvider = (index: number, patch: Partial<AIProviderSettings>) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ai: { ...prev.ai, providers: prev.ai.providers.map((p, i) => (i === index ? { ...p, ...patch } : p)) },
+      };
+    });
+  };
+
+  const addProvider = () => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const providers = [
+        ...prev.ai.providers,
+        { name: "DeepSeek", base_url: "https://api.deepseek.com", token: "", model: "deepseek-chat", style: "openai" },
+      ];
+      return { ...prev, ai: { ...prev.ai, providers, active_index: providers.length - 1 } };
+    });
+  };
+
+  const removeProvider = (index: number) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const providers = prev.ai.providers.filter((_, i) => i !== index);
+      let active = prev.ai.active_index;
+      if (index === active) active = Math.max(0, index - 1);
+      else if (index < active) active -= 1;
+      if (active >= providers.length) active = Math.max(0, providers.length - 1);
+      return { ...prev, ai: { ...prev.ai, providers, active_index: active } };
+    });
   };
 
   const chooseBinary = async (target: "ffmpeg_path" | "seven_zip_path") => {
@@ -213,6 +250,117 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
           </div>
         </div>
         <p className="settings-note">填写完整后保存即可上传文件；清空这些字段并保存会移除 COS 配置。</p>
+      </section>
+
+      <section className="settings-card">
+        <div className="settings-head">
+          <h2>AI 模型</h2>
+          <p>古文赏析的 AI 问答与注释生成使用这里的模型。支持 OpenAI 兼容接口（DeepSeek、Moonshot、Ollama 等）与 Anthropic Messages 接口。</p>
+        </div>
+
+        {data.ai.providers.length > 0 ? (
+          <>
+            <div className="field">
+              <span className="field-label">当前使用</span>
+              <Select
+                items={data.ai.providers.map((p, i) => ({ value: String(i), label: p.name || `服务商 ${i + 1}` }))}
+                value={String(data.ai.active_index)}
+                onValueChange={(value) => updateAI({ active_index: Number(value) })}
+                aria-label="当前使用的 AI 服务商"
+              />
+            </div>
+
+            {data.ai.providers.map((provider, index) => (
+              <div className={`ai-provider${index === data.ai.active_index ? " is-active" : ""}`} key={index}>
+                <div className="ai-provider-head">
+                  <strong>
+                    服务商 {index + 1}
+                    {index === data.ai.active_index ? " · 使用中" : ""}
+                  </strong>
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    destructive
+                    icon={<TrashIcon />}
+                    onClick={() => removeProvider(index)}
+                    aria-label={`删除服务商 ${index + 1}`}
+                  />
+                </div>
+                <div className="form-grid">
+                  <div className="field">
+                    <span className="field-label">名称</span>
+                    <Input
+                      value={provider.name}
+                      onValueChange={(value) => updateProvider(index, { name: value })}
+                      placeholder="例如 DeepSeek"
+                      aria-label="服务商名称"
+                    />
+                  </div>
+                  <div className="field">
+                    <span className="field-label">接口格式</span>
+                    <Select
+                      items={[
+                        { value: "openai", label: "OpenAI 兼容" },
+                        { value: "anthropic", label: "Anthropic" },
+                      ]}
+                      value={provider.style || "openai"}
+                      onValueChange={(value) => updateProvider(index, { style: value })}
+                      aria-label="接口格式"
+                    />
+                  </div>
+                  <div className="field field-wide">
+                    <span className="field-label">接口地址</span>
+                    <Input
+                      value={provider.base_url}
+                      onValueChange={(value) => updateProvider(index, { base_url: value })}
+                      placeholder="例如 https://api.deepseek.com"
+                      aria-label="接口地址"
+                    />
+                  </div>
+                  <div className="field">
+                    <span className="field-label">模型名</span>
+                    <Input
+                      value={provider.model}
+                      onValueChange={(value) => updateProvider(index, { model: value })}
+                      placeholder="例如 deepseek-chat"
+                      aria-label="模型名"
+                    />
+                  </div>
+                  <div className="field">
+                    <span className="field-label">API Key</span>
+                    <Input
+                      type="password"
+                      value={provider.token}
+                      onValueChange={(value) => updateProvider(index, { token: value })}
+                      placeholder="sk-..."
+                      aria-label="API Key"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </>
+        ) : (
+          <p className="settings-note">还没有配置模型。添加一个服务商并填写接口地址、模型名与密钥，即可在古文赏析中提问。</p>
+        )}
+
+        <div className="field">
+          <span className="field-label">代理地址（可选）</span>
+          <Input
+            value={data.ai.proxy}
+            onValueChange={(value) => updateAI({ proxy: value })}
+            placeholder="例如 http://127.0.0.1:7897"
+            aria-label="AI 代理地址"
+          />
+        </div>
+        <p className="settings-note">留空时使用系统代理与 HTTPS_PROXY 环境变量；填写后所有 AI 请求都走该代理，支持 http、https、socks5。</p>
+
+        <div className="row">
+          <Button variant="glass" icon={<PlusIcon />} onClick={addProvider}>
+            添加服务商
+          </Button>
+        </div>
+        <p className="settings-note">密钥只保存在本机数据目录的 settings.json 中，不会发送到其他地方。</p>
       </section>
     </div>
   );

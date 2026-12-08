@@ -1,0 +1,89 @@
+package classics
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// AidsSystemPrompt keeps the model focused on returning the JSON contract.
+const AidsSystemPrompt = "你是一位精通中国古代文学、训诂与汉语音韵的学者。请严格按用户要求返回 JSON，不要输出思考过程或任何 JSON 以外的文字。"
+
+// AidsPrompt asks the model for pinyin, notes, translation and appreciation
+// for one work, one entry per displayed line where a per-line result applies.
+func AidsPrompt(w Work) string {
+	var b strings.Builder
+	b.WriteString("请为下面这篇作品生成学习资料。\n\n")
+	b.WriteString("题目：")
+	b.WriteString(w.Title)
+	b.WriteString("\n朝代：")
+	b.WriteString(w.Dynasty)
+	b.WriteString("\n作者：")
+	b.WriteString(w.Author)
+	b.WriteString("\n体裁：")
+	b.WriteString(w.Genre)
+	b.WriteString("\n\n原文（共 ")
+	fmt.Fprintf(&b, "%d", len(w.Content))
+	b.WriteString(" 行，请保持行序与行数）：\n")
+	for i, line := range w.Content {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, line)
+	}
+	b.WriteString(`
+请只返回一个 JSON 对象，字段如下：
+- "pinyin": 字符串数组，长度必须与原文行数完全一致，逐行给出带声调的汉语拼音，标点使用中文标点；生僻多音字按作品语境注音。
+- "notes": 字符串数组，解释生僻字词、典故、地名与人名，每条格式为“词语：解释”；只解释确有必要的条目。
+- "translation": 字符串数组，长度必须与原文行数完全一致，逐行给出通顺的现代汉语翻译。
+- "appreciation": 字符串，完整的赏析，分 2 到 4 段，段落之间用两个换行分隔，结合章法、意象、情感与文学史地位，避免空泛套话。
+只输出这个 JSON 对象，不要使用 Markdown 代码块，不要添加注释或多余字段。`)
+	return b.String()
+}
+
+// ParseAids extracts the JSON object from a model reply, tolerating a
+// surrounding code fence or stray prose.
+func ParseAids(raw string) (Aids, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return Aids{}, errors.New("模型没有返回内容")
+	}
+	if strings.HasPrefix(text, "```") {
+		if idx := strings.Index(text, "\n"); idx >= 0 {
+			text = text[idx+1:]
+		}
+		if idx := strings.LastIndex(text, "```"); idx >= 0 {
+			text = text[:idx]
+		}
+	}
+	start := strings.Index(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start < 0 || end <= start {
+		return Aids{}, errors.New("模型返回的内容不是 JSON")
+	}
+	var aids Aids
+	if err := json.Unmarshal([]byte(text[start:end+1]), &aids); err != nil {
+		return Aids{}, fmt.Errorf("解析模型返回的 JSON 失败: %w", err)
+	}
+	return aids.normalize(), nil
+}
+
+// normalize trims every string and drops blank entries.
+func (a Aids) normalize() Aids {
+	out := Aids{
+		Pinyin:       cleanList(a.Pinyin),
+		Notes:        cleanList(a.Notes),
+		Translation:  cleanList(a.Translation),
+		Appreciation: strings.TrimSpace(a.Appreciation),
+	}
+	return out
+}
+
+func cleanList(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		out = append(out, strings.TrimSpace(value))
+	}
+	return out
+}
