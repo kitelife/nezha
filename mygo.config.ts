@@ -1,7 +1,7 @@
 import { defineConfig } from "mygo-cli";
 
 export default defineConfig({
-  name: "哪吒-小能手",
+  name: "哪吒",
   slug: "nezha",
   identifier: "ai.maxwell.nezha",
   version: "1.0.0",
