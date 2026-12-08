@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { Button, Glass, Progress } from "glisse";
 import { Channel } from "mygo-runtime";
+import { FolderOpen, Wrench } from "lucide-react";
 
 import { Video, Files } from "../mygo";
 import type { FixProgress } from "../mygo";
 import { useToast } from "../components/Toast";
-import { Banner, GlassTextarea, ToolHeader } from "../components/ui";
-import { VideoIcon } from "../components/icons";
+import { Banner, PageHeader } from "../components/ui";
+import { Button } from "../components/arc/button/button";
+import { Textarea } from "../components/arc/textarea/textarea";
+import { Progress } from "../components/arc/progress/progress";
 
 function VideoFix() {
   const toast = useToast();
@@ -65,43 +67,46 @@ function VideoFix() {
   };
 
   return (
-    <div className="tool">
-      <ToolHeader title="视频修复" hint="用 ffmpeg 重新封装损坏的视频，修复后文件保存在原目录。">
-        <Button onClick={onSelect} icon={<VideoIcon />}>
+    <div className="page">
+      <PageHeader title="视频修复" hint="用 ffmpeg 重新封装损坏的视频，修复后文件保存在原目录。">
+        <Button variant="secondary" onClick={onSelect} disabled={running}>
+          <FolderOpen size={16} />
           选择视频
         </Button>
-      </ToolHeader>
+      </PageHeader>
 
-      <GlassTextarea
-        value={videos}
-        onValueChange={setVideos}
-        placeholder="点击选择问题视频，或粘贴视频路径（每行一个）"
-        aria-label="视频路径"
-        rows={8}
-        onClick={onSelect}
-      />
+      <section className="card">
+        <Textarea
+          label="视频路径（每行一个）"
+          description="点击右上角选择视频，或直接粘贴路径。"
+          value={videos}
+          onChange={(event) => setVideos(event.currentTarget.value)}
+          placeholder="选择问题视频，或粘贴视频路径（每行一个）"
+          rows={8}
+        />
+        <div className="row row-end">
+          <Button size="lg" loading={running} onClick={onFix}>
+            <Wrench size={16} />
+            开始修复
+          </Button>
+        </div>
+      </section>
 
-      <div className="row row-end">
-        <Button variant="filled" size="lg" loading={running} onClick={onFix}>
-          开始修复
-        </Button>
-      </div>
+      {running ? (
+        <section className="card progress-card">
+          <Progress label="正在修复" value={percent} max={100} showValue />
+        </section>
+      ) : null}
 
-      {running && (
-        <Glass className="progress-card">
-          <div className="progress-label">
-            <span>正在修复…</span>
-            <span className="tabnum">{percent}%</span>
-          </div>
-          <Progress aria-label="修复进度" value={percent} max={100} />
-        </Glass>
-      )}
-
-      {result && (
+      {result ? (
         <Banner ok={result.ok}>
-          {result.ok ? "全部修复成功" : result.failed.length > 0 ? `有 ${result.failed.length} 个文件修复失败` : "修复失败"}
+          {result.ok
+            ? "全部修复成功"
+            : result.failed.length > 0
+              ? `有 ${result.failed.length} 个文件修复失败`
+              : "修复失败"}
         </Banner>
-      )}
+      ) : null}
     </div>
   );
 }

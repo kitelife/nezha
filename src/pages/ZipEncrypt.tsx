@@ -1,12 +1,15 @@
 import { useState, useEffect } from "react";
 import { onFileDrop } from "mygo-runtime";
-import { Button, Glass, Input, Switch } from "glisse";
+import { FolderOpen, Inbox, Package } from "lucide-react";
 
 import { Archive, Desktop, Files } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { useToast } from "../components/Toast";
-import { Banner, DropZone, ToolHeader } from "../components/ui";
-import { FolderIcon, InboxIcon, ZipIcon } from "../components/icons";
+import { Banner, DropZone, PageHeader } from "../components/ui";
+import { Button } from "../components/arc/button/button";
+import { Input } from "../components/arc/input/input";
+import { Switch } from "../components/arc/switch/switch";
+import { PasswordField } from "../components/arc/password-field/password-field";
 
 function ZipEncrypt({ active = true }: { active?: boolean }) {
   const toast = useToast();
@@ -99,77 +102,80 @@ function ZipEncrypt({ active = true }: { active?: boolean }) {
   };
 
   return (
-    <div className="tool">
-      <ToolHeader title="压缩加密" hint="把文件或文件夹打包为 ZIP，可选 AES-256 加密。">
+    <div className="page">
+      <PageHeader title="压缩加密" hint="把文件或文件夹打包为 ZIP，可选 AES-256 加密。">
         <span className="tag">{use7z ? "7z 可用" : "使用 ZIP"}</span>
-      </ToolHeader>
+      </PageHeader>
 
       <DropZone
-        icon={<InboxIcon />}
+        icon={<Inbox size={24} strokeWidth={1.75} />}
         title={sourcePath ? "已选择来源" : "拖拽文件或文件夹到这里"}
         hint={sourcePath || "或点击选择要压缩的内容"}
         onClick={selectFile}
         disabled={compressing}
       />
 
-      <div className="form-grid">
-        <div className="field">
-          <span className="field-label">压缩包名称</span>
-          <div className="field-inline">
-            <Input
-              value={archiveName}
-              onValueChange={setArchiveName}
-              disabled={compressing}
-              placeholder="archive"
-              aria-label="压缩包名称"
-            />
-            <span className="field-suffix">{ext}</span>
-          </div>
-        </div>
-
-        <div className="field">
-          <span className="field-label">存放位置</span>
-          <div className="field-inline">
-            <Input
-              value={outputDir}
-              onValueChange={setOutputDir}
-              disabled={compressing}
-              placeholder="选择压缩包存放目录"
-              aria-label="存放位置"
-            />
-            <Button icon={<FolderIcon />} onClick={selectOutputDir} disabled={compressing} aria-label="选择目录" />
-          </div>
+      <div className="grid grid-2">
+        <Input
+          label={`压缩包名称（${ext}）`}
+          value={archiveName}
+          onChange={(event) => setArchiveName(event.currentTarget.value)}
+          disabled={compressing}
+          placeholder="archive"
+        />
+        <div className="settings-row">
+          <Input
+            label="存放位置"
+            value={outputDir}
+            onChange={(event) => setOutputDir(event.currentTarget.value)}
+            disabled={compressing}
+            placeholder="选择压缩包存放目录"
+          />
+          <Button
+            variant="secondary"
+            aria-label="选择目录"
+            onClick={selectOutputDir}
+            disabled={compressing}
+          >
+            <FolderOpen size={16} />
+          </Button>
         </div>
       </div>
 
-      <Glass className="option-card">
+      <section className="card option-card">
         <div className="option-row">
           <div>
             <strong>加密压缩</strong>
             <p>需要密码才能解压，使用 AES-256 加密。</p>
             <p>请使用 7-Zip、Keka 或 The Unarchiver 解压；系统自带解压工具可能不支持。</p>
           </div>
-          <Switch aria-label="加密压缩" checked={encrypt} onCheckedChange={setEncrypt} disabled={compressing} />
-        </div>
-        {encrypt && (
-          <Input
-            type="password"
-            value={password}
-            onValueChange={setPassword}
-            placeholder="输入密码"
-            aria-label="压缩密码"
+          <Switch
+            aria-label="加密压缩"
+            checked={encrypt}
+            onCheckedChange={setEncrypt}
             disabled={compressing}
           />
-        )}
-      </Glass>
+        </div>
+        {encrypt ? (
+          <PasswordField
+            label="压缩密码"
+            messages={{ showPassword: "显示密码", hidePassword: "隐藏密码" }}
+            value={password}
+            onChange={(event) => setPassword(event.currentTarget.value)}
+            placeholder="输入密码"
+            disabled={compressing}
+          />
+        ) : null}
+      </section>
 
       <div className="row row-end">
-        <Button variant="filled" size="lg" icon={<ZipIcon />} loading={compressing} onClick={onCompress}>
+        <Button size="lg" loading={compressing} onClick={onCompress}>
+          <Package size={16} />
           开始压缩
         </Button>
       </div>
 
-      {result !== null && <Banner ok={result}>{result ? "压缩成功" : "压缩失败"}</Banner>}
+      {result !== null ? <Banner ok={result}>{result ? "压缩成功" : "压缩失败"}</Banner> : null}
     </div>
   );
 }

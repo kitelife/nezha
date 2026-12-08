@@ -1,191 +1,227 @@
-import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import {
-  Glass,
-  ScrollArea,
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarTrigger,
-} from "glisse";
+  Archive,
+  BookOpen,
+  Braces,
+  Ellipsis,
+  Film,
+  KeyRound,
+  QrCode,
+  Settings as SettingsIcon,
+  Share2,
+} from "lucide-react";
 
 import Classics from "./pages/Classics";
-import VideoFix from "./pages/VideoFix";
-import QrCodeGenerator from "./pages/QrCodeGenerator";
 import FileShare from "./pages/FileShare";
 import JsonFormatter from "./pages/JsonFormatter";
-import ZipEncrypt from "./pages/ZipEncrypt";
+import QrCodeGenerator from "./pages/QrCodeGenerator";
 import SecretHash from "./pages/SecretHash";
-import SettingsPage, { type ThemeMode } from "./pages/Settings";
+import VideoFix from "./pages/VideoFix";
+import ZipEncrypt from "./pages/ZipEncrypt";
+import SettingsPage from "./pages/Settings";
 import { ToastProvider } from "./components/Toast";
-import {
-  BookIcon,
-  CodeIcon,
-  KeyIcon,
-  QrIcon,
-  SettingsIcon,
-  ShareIcon,
-  SparkIcon,
-  VideoIcon,
-  ZipIcon,
-} from "./components/icons";
+import { Button } from "./components/arc/button/button";
+import { motionTokens } from "@/lib/motion-tokens";
+import { useTheme } from "./lib/theme";
 import "./App.css";
 
 interface Tool {
   key: string;
   label: string;
-  icon: ReactElement;
+  icon: ReactNode;
   Component: ComponentType<{ active?: boolean }>;
 }
 
-const TOOLS: Tool[] = [
-  { key: "classics", label: "古文赏析", icon: <BookIcon />, Component: Classics },
-  { key: "video", label: "视频修复", icon: <VideoIcon />, Component: VideoFix },
-  { key: "share", label: "文件分享", icon: <ShareIcon />, Component: FileShare },
-  { key: "zip", label: "压缩加密", icon: <ZipIcon />, Component: ZipEncrypt },
-  { key: "key", label: "应用密钥", icon: <KeyIcon />, Component: SecretHash },
-  { key: "qr", label: "二维码生成", icon: <QrIcon />, Component: QrCodeGenerator },
-  { key: "json", label: "JSON 格式化", icon: <CodeIcon />, Component: JsonFormatter },
+const MAIN_TOOLS: Tool[] = [
+  { key: "classics", label: "古文赏析", icon: <BookOpen size={21} strokeWidth={1.75} />, Component: Classics },
+  { key: "share", label: "文件分享", icon: <Share2 size={21} strokeWidth={1.75} />, Component: FileShare },
+  { key: "qr", label: "二维码生成", icon: <QrCode size={21} strokeWidth={1.75} />, Component: QrCodeGenerator },
 ];
 
-function useTheme() {
-  const [mode, setModeState] = useState<ThemeMode>(() => {
-    try {
-      const saved = localStorage.getItem("nezha-theme");
-      return saved === "light" || saved === "dark" ? saved : "system";
-    } catch {
-      return "system";
-    }
-  });
-  useEffect(() => {
-    if (mode === "system") {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = mode;
-    }
-  }, [mode]);
+const MORE_TOOLS: Tool[] = [
+  { key: "video", label: "视频修复", icon: <Film size={20} strokeWidth={1.75} />, Component: VideoFix },
+  { key: "zip", label: "压缩加密", icon: <Archive size={20} strokeWidth={1.75} />, Component: ZipEncrypt },
+  { key: "key", label: "应用密钥", icon: <KeyRound size={20} strokeWidth={1.75} />, Component: SecretHash },
+  { key: "json", label: "JSON 格式化", icon: <Braces size={20} strokeWidth={1.75} />, Component: JsonFormatter },
+];
 
-  const setMode = (next: ThemeMode) => {
-    try {
-      if (next === "system") {
-        localStorage.removeItem("nezha-theme");
-      } else {
-        localStorage.setItem("nezha-theme", next);
-      }
-    } catch {
-      // Private browsing: the choice lasts for this session.
-    }
-    setModeState(next);
-  };
-
-  return { mode, setMode };
-}
-
-function Backdrop() {
-  return (
-    <div className="wallpaper" data-glisse-backdrop="" aria-hidden="true">
-      <span className="blob blob-1" />
-      <span className="blob blob-2" />
-      <span className="blob blob-3" />
-      <span className="blob blob-4" />
-      <span className="wallpaper-veil" />
-    </div>
-  );
-}
-
+const ALL_TOOLS = [...MAIN_TOOLS, ...MORE_TOOLS];
+const MORE_KEYS = MORE_TOOLS.map((tool) => tool.key);
 const SETTINGS_KEY = "settings";
 
 function App() {
-  const [current, setCurrent] = useState(TOOLS[0].key);
-  const [mounted, setMounted] = useState<string[]>(() => [TOOLS[0].key]);
+  const [current, setCurrent] = useState(MAIN_TOOLS[0].key);
+  const [mounted, setMounted] = useState<string[]>([MAIN_TOOLS[0].key]);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [lastMore, setLastMore] = useState(MORE_TOOLS[0].key);
   const { mode, setMode } = useTheme();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const reduce = useReducedMotion() ?? false;
 
   const selectTool = useCallback((key: string) => {
     setMounted((prev) => (prev.includes(key) ? prev : [...prev, key]));
     setCurrent(key);
+    if (MORE_KEYS.includes(key)) {
+      setTrayOpen(true);
+      setLastMore(key);
+    } else {
+      setTrayOpen(false);
+    }
   }, []);
+
+  const onPrimary = (key: string) => {
+    if (key === "more") {
+      if (trayOpen) {
+        setTrayOpen(false);
+        return;
+      }
+      if (!MORE_KEYS.includes(current)) selectTool(lastMore);
+      else setTrayOpen(true);
+      return;
+    }
+    selectTool(key);
+  };
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [current]);
 
+  const isMoreTool = MORE_KEYS.includes(current);
+  const indicator = reduce ? { duration: 0 } : motionTokens.spring.morph;
+
   return (
     <ToastProvider>
-      <Backdrop />
       <div className="app-shell">
-        <div className="titlebar" aria-hidden="true" />
-        <SidebarProvider className="app" breakpoint={860}>
-          <Sidebar aria-label="小能手工具" value={current} onValueChange={selectTool} collapsible="offcanvas">
-            <SidebarHeader>
-              <div className="brand-row">
-                <div className="brand">
-                  <span className="brand-mark">
-                    <SparkIcon />
-                  </span>
-                  <span className="brand-name">小能手</span>
-                </div>
-                <SidebarTrigger />
-              </div>
-            </SidebarHeader>
-            <ScrollArea bar={64}>
-              <SidebarContent>
-                <SidebarGroup>
-                  <SidebarGroupContent>
-                    <SidebarMenu>
-                      {TOOLS.map((item) => (
-                        <SidebarMenuItem key={item.key}>
-                          <SidebarMenuButton value={item.key} tooltip={item.label}>
-                            {item.icon}
-                            <span>{item.label}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      ))}
-                    </SidebarMenu>
-                  </SidebarGroupContent>
-                </SidebarGroup>
-              </SidebarContent>
-            </ScrollArea>
-            <SidebarFooter>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton value={SETTINGS_KEY} tooltip="设置">
-                    <SettingsIcon />
-                    <span>设置</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarFooter>
-          </Sidebar>
+        <header className="app-header">
+          <div className="brand">
+            <img className="brand-icon" src="/icon.png" alt="" aria-hidden="true" />
+            <span className="brand-name">哪吒</span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="设置"
+            aria-pressed={current === SETTINGS_KEY}
+            className="settings-trigger"
+            data-active={current === SETTINGS_KEY ? "" : undefined}
+            onClick={() => selectTool(SETTINGS_KEY)}
+          >
+            <SettingsIcon size={18} strokeWidth={1.75} />
+          </Button>
+        </header>
 
-          <SidebarInset className="inset">
-            <ScrollArea className="app-scroll" ref={scrollRef}>
-              {TOOLS.map((item) =>
-                mounted.includes(item.key) ? (
-                  <div key={item.key} className="app-page" hidden={current !== item.key}>
-                    <Glass className="panel">
-                      <item.Component active={current === item.key} />
-                    </Glass>
-                  </div>
-                ) : null,
-              )}
-              {mounted.includes(SETTINGS_KEY) ? (
-                <div className="app-page" hidden={current !== SETTINGS_KEY}>
-                  <Glass className="panel settings-panel">
-                    <SettingsPage themeMode={mode} onThemeModeChange={setMode} />
-                  </Glass>
+        <div className="app-scroll" ref={scrollRef}>
+          {ALL_TOOLS.map((tool) =>
+            mounted.includes(tool.key) ? (
+              <div key={tool.key} className="app-page" hidden={current !== tool.key}>
+                <div className="page-frame">
+                  <tool.Component active={current === tool.key} />
                 </div>
-              ) : null}
-            </ScrollArea>
-          </SidebarInset>
-        </SidebarProvider>
+              </div>
+            ) : null,
+          )}
+          {mounted.includes(SETTINGS_KEY) ? (
+            <div className="app-page" hidden={current !== SETTINGS_KEY}>
+              <div className="page-frame">
+                <SettingsPage themeMode={mode} onThemeModeChange={setMode} />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="dock-stack">
+          <AnimatePresence initial={false}>
+            {trayOpen ? (
+              <motion.nav
+                key="tray"
+                className="dock-tray"
+                aria-label="更多工具"
+                initial={reduce ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduce ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
+                transition={reduce ? { duration: 0 } : motionTokens.spring.smooth}
+              >
+                <LayoutGroup id="tray">
+                  {MORE_TOOLS.map((tool) => {
+                    const active = current === tool.key;
+                    return (
+                      <button
+                        key={tool.key}
+                        type="button"
+                        className="tray-tab"
+                        data-active={active ? "" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => selectTool(tool.key)}
+                      >
+                        {active ? (
+                          <motion.span
+                            className="dock-indicator"
+                            layoutId="tray-indicator"
+                            transition={indicator}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span className="tray-tab-icon">{tool.icon}</span>
+                        <span className="tray-tab-label">{tool.label}</span>
+                      </button>
+                    );
+                  })}
+                </LayoutGroup>
+              </motion.nav>
+            ) : null}
+          </AnimatePresence>
+
+          <nav className="dock" aria-label="主导航">
+            <LayoutGroup id="dock">
+              {MAIN_TOOLS.map((tool) => {
+                const active = current === tool.key;
+                return (
+                  <button
+                    key={tool.key}
+                    type="button"
+                    className="dock-tab"
+                    data-active={active ? "" : undefined}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => onPrimary(tool.key)}
+                  >
+                    {active ? (
+                      <motion.span
+                        className="dock-indicator"
+                        layoutId="dock-indicator"
+                        transition={indicator}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="dock-tab-icon">{tool.icon}</span>
+                    <span className="dock-tab-label">{tool.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="dock-tab"
+                data-active={isMoreTool ? "" : undefined}
+                aria-current={isMoreTool ? "page" : undefined}
+                aria-expanded={trayOpen}
+                onClick={() => onPrimary("more")}
+              >
+                {isMoreTool ? (
+                  <motion.span
+                    className="dock-indicator"
+                    layoutId="dock-indicator"
+                    transition={indicator}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className="dock-tab-icon">
+                  <Ellipsis size={21} strokeWidth={1.75} />
+                </span>
+                <span className="dock-tab-label">更多</span>
+              </button>
+            </LayoutGroup>
+          </nav>
+        </div>
       </div>
     </ToastProvider>
   );

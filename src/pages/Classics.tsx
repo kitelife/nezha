@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, Glass, Input, SegmentedControl, Spinner } from "glisse";
 import { Channel } from "mygo-runtime";
+import { BookOpen, Info, Pencil, Plus, RefreshCw, Search, Sparkles, X } from "lucide-react";
 
 import { Classics as ClassicsApi, Settings as SettingsApi } from "../mygo";
 import type { Draft, Hit, Tag, Work } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { useToast } from "../components/Toast";
-import { GlassTextarea, ToolHeader } from "../components/ui";
-import { BookIcon, CloseIcon, EditIcon, InfoIcon, PlusIcon, RefreshIcon, SparkIcon } from "../components/icons";
+import { PageHeader, Spinner } from "../components/ui";
+import { Button } from "../components/arc/button/button";
+import { Input } from "../components/arc/input/input";
+import { Textarea } from "../components/arc/textarea/textarea";
+import SegmentedControl from "../components/arc/segmented-control/segmented-control";
+import { Select } from "../components/arc/select/select";
+import { SearchField } from "../components/arc/search-field/search-field";
+import { Dialog, DialogContent } from "../components/arc/dialog/dialog";
+import { EmptyState } from "../components/arc/empty-state/empty-state";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -21,6 +28,7 @@ interface TagFilter {
 }
 
 const EMPTY_FILTER: TagFilter = { dynasty: "", genre: "" };
+const ALL = "__all";
 
 interface EditorDraft {
   title: string;
@@ -77,10 +85,65 @@ function linesFromText(text: string, dropEmpty = false): string[] {
   return dropEmpty ? lines.filter((line) => line.trim() !== "") : lines;
 }
 
-const TAG_GROUPS = [
-  { kind: "dynasty", label: "朝代" },
-  { kind: "genre", label: "体裁" },
-] as const;
+const HAN_CHARACTER = /\p{Script=Han}/u;
+const PUNCTUATION = /\p{P}+/gu;
+
+function isHanCharacter(char: string): boolean {
+  return HAN_CHARACTER.test(char);
+}
+
+// pinyinSyllables splits a stored pinyin line into syllables. The model writes
+// them space-separated without punctuation, but manual entries may keep the
+// poem's punctuation, so punctuation is treated as a separator too.
+function pinyinSyllables(line: string): string[] {
+  return line
+    .replace(PUNCTUATION, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+// PoemLine aligns each pinyin syllable above its Chinese character when the
+// syllable count matches. Otherwise it falls back to the pinyin line centered
+// above the text, which still reads correctly when the counts differ.
+function PoemLine({ text, pinyin, showPinyin }: { text: string; pinyin: string; showPinyin: boolean }) {
+  const chars = Array.from(text);
+  const syllables = pinyinSyllables(pinyin);
+  const hanCount = chars.filter(isHanCharacter).length;
+  const aligned = showPinyin && syllables.length > 0 && syllables.length === hanCount;
+
+  if (!aligned) {
+    return (
+      <div className="classics-line">
+        {showPinyin && pinyin ? (
+          <span className="classics-pinyin" aria-hidden="true">
+            {pinyin}
+          </span>
+        ) : null}
+        <span className="classics-text">{text}</span>
+      </div>
+    );
+  }
+
+  let next = 0;
+  return (
+    <div className="classics-line is-aligned">
+      <span className="classics-ruby" aria-hidden="true">
+        {chars.map((char, index) => {
+          const han = isHanCharacter(char);
+          const syllable = han ? (syllables[next++] ?? "") : "";
+          return (
+            <span className="classics-char" data-punctuation={han ? undefined : ""} key={index}>
+              <span className="classics-pinyin">{syllable}</span>
+              <span className="classics-text">{char}</span>
+            </span>
+          );
+        })}
+      </span>
+      <span className="sr-only">{text}</span>
+    </div>
+  );
+}
 
 function suggestedQuestions(work: Work): string[] {
   const first = work.content[0]?.replace(/[，。！？；：]$/, "") ?? "";
@@ -123,6 +186,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const [searchLabel, setSearchLabel] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -202,6 +266,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const openCreate = () => {
     stopAsking();
+    setSearchOpen(false);
     setHits(null);
     setEditor({ mode: "create", id: null, draft: { ...EMPTY_DRAFT } });
   };
@@ -209,6 +274,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const openEdit = () => {
     if (!work) return;
     stopAsking();
+    setSearchOpen(false);
     setHits(null);
     setEditor({ mode: "edit", id: work.id, draft: draftFromWork(work) });
   };
@@ -352,16 +418,9 @@ export default function Classics({ active = true }: { active?: boolean }) {
     });
   };
 
-  const selectTag = (tag: Tag) => {
-    const next = tag.kind === "genre" ? { ...filter, genre: tag.value } : { ...filter, dynasty: tag.value };
-    if (next.dynasty === filter.dynasty && next.genre === filter.genre) return;
-    setFilter(next);
-  };
-
-  const clearFilter = (kind: string) => {
-    const next = kind === "genre" ? { ...filter, genre: "" } : { ...filter, dynasty: "" };
-    if (next.dynasty === filter.dynasty && next.genre === filter.genre) return;
-    setFilter(next);
+  const applyFilter = (kind: "dynasty" | "genre", value: string) => {
+    const next = value === ALL ? "" : value;
+    setFilter((prev) => (prev[kind] === next ? prev : { ...prev, [kind]: next }));
   };
 
   const nextWork = () => {
@@ -387,6 +446,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const openHit = (hit: Hit) => {
     stopAsking();
+    setSearchOpen(false);
     setHits(null);
     setQuery("");
     void open(hit.id);
@@ -450,136 +510,121 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const aidsMissing = work ? needsAids(work) : false;
   const hasPinyin = Boolean(work && work.pinyin.length === work.content.length && work.pinyin.length > 0);
 
+  const dynastyOptions = [
+    { value: ALL, label: "全部" },
+    ...tags
+      .filter((tag) => tag.kind === "dynasty")
+      .map((tag) => ({ value: tag.value, label: `${tag.value} · ${tag.count}` })),
+  ];
+  const genreOptions = [
+    { value: ALL, label: "全部" },
+    ...tags
+      .filter((tag) => tag.kind === "genre")
+      .map((tag) => ({ value: tag.value, label: `${tag.value} · ${tag.count}` })),
+  ];
+
   return (
-    <div className="tool classics">
-      <ToolHeader
-        title="古文赏析"
-        hint={
-          editor
-            ? "填写或修改作品信息，保存后写回 poetry.db；拼音与译文可留空，稍后交给 AI 补全。"
-            : "可按朝代与体裁组合筛选并随机取一篇，或搜索作者与题目；缺少的注释、拼音、译文与赏析会由 AI 生成并缓存。"
-        }
-      >
+    <div className="page">
+      <PageHeader title="古文赏析">
         {editor ? null : (
           <>
-            <Button variant="glass" onClick={openCreate} icon={<PlusIcon />} disabled={loading || saving}>
+            <Button variant="secondary" onClick={openCreate} disabled={loading || saving}>
+              <Plus size={16} />
               新增
             </Button>
-            <Button
-              variant="glass"
-              onClick={() => setQaOpen((open) => !open)}
-              icon={<SparkIcon />}
-              aria-pressed={qaOpen}
-            >
-              {qaOpen ? "收起 AI" : "AI 提问"}
-            </Button>
-            <Button variant="filled" onClick={nextWork} loading={loading} icon={<RefreshIcon />}>
-              换一篇
+            <Button variant="secondary" onClick={() => setSearchOpen(true)}>
+              <Search size={16} />
+              搜索
             </Button>
           </>
         )}
-      </ToolHeader>
+      </PageHeader>
 
       {editor ? (
-        <section className="classics-card classics-editor">
-          <div className="classics-card-head">
+        <section className="card classics-editor">
+          <div className="card-head">
             <h3>{editor.mode === "create" ? "新增作品" : "编辑作品"}</h3>
-            <span>{editor.mode === "edit" && editor.id ? `#${editor.id}` : "保存后写入 poetry.db"}</span>
+            <span className="muted">
+              {editor.mode === "edit" && editor.id ? `#${editor.id}` : "保存后写入 poetry.db"}
+            </span>
           </div>
-          <div className="form-grid">
-            <div className="field field-wide">
-              <span className="field-label">题目</span>
+          <div className="grid grid-2">
+            <div className="span-2">
               <Input
+                label="题目"
                 value={editor.draft.title}
-                onValueChange={(value) => updateDraft({ title: value })}
+                onChange={(event) => updateDraft({ title: event.currentTarget.value })}
                 placeholder="例如 静夜思"
-                aria-label="题目"
               />
             </div>
-            <div className="field">
-              <span className="field-label">朝代</span>
-              <Input
-                value={editor.draft.dynasty}
-                onValueChange={(value) => updateDraft({ dynasty: value })}
-                placeholder="例如 唐"
-                aria-label="朝代"
-              />
-            </div>
-            <div className="field">
-              <span className="field-label">作者</span>
-              <Input
-                value={editor.draft.author}
-                onValueChange={(value) => updateDraft({ author: value })}
-                placeholder="例如 李白"
-                aria-label="作者"
-              />
-            </div>
-            <div className="field">
-              <span className="field-label">体裁</span>
-              <Input
-                value={editor.draft.genre}
-                onValueChange={(value) => updateDraft({ genre: value })}
-                placeholder="例如 五言绝句"
-                aria-label="体裁"
-              />
-            </div>
-            <div className="field field-wide">
-              <span className="field-label">原文（每行一句）</span>
-              <GlassTextarea
+            <Input
+              label="朝代"
+              value={editor.draft.dynasty}
+              onChange={(event) => updateDraft({ dynasty: event.currentTarget.value })}
+              placeholder="例如 唐"
+            />
+            <Input
+              label="作者"
+              value={editor.draft.author}
+              onChange={(event) => updateDraft({ author: event.currentTarget.value })}
+              placeholder="例如 李白"
+            />
+            <Input
+              label="体裁"
+              value={editor.draft.genre}
+              onChange={(event) => updateDraft({ genre: event.currentTarget.value })}
+              placeholder="例如 五言绝句"
+            />
+            <div className="span-2">
+              <Textarea
+                label="原文（每行一句）"
                 value={editor.draft.content}
-                onValueChange={(value) => updateDraft({ content: value })}
+                onChange={(event) => updateDraft({ content: event.currentTarget.value })}
                 placeholder={"床前明月光，疑是地上霜。\n举头望明月，低头思故乡。"}
-                aria-label="原文"
                 rows={8}
               />
             </div>
-            <div className="field">
-              <span className="field-label">拼音（可选，需与原文逐行对应）</span>
-              <GlassTextarea
-                value={editor.draft.pinyin}
-                onValueChange={(value) => updateDraft({ pinyin: value })}
-                placeholder="chuáng qián míng yuè guāng"
-                aria-label="拼音"
-                rows={5}
-              />
-            </div>
-            <div className="field">
-              <span className="field-label">译文（可选，需与原文逐行对应）</span>
-              <GlassTextarea
-                value={editor.draft.translation}
-                onValueChange={(value) => updateDraft({ translation: value })}
-                placeholder="明亮的月光洒在床前。"
-                aria-label="译文"
-                rows={5}
-              />
-            </div>
-            <div className="field field-wide">
-              <span className="field-label">注释（每行一条，可选）</span>
-              <GlassTextarea
+            <Textarea
+              label="拼音（可选，需与原文逐行对应）"
+              value={editor.draft.pinyin}
+              onChange={(event) => updateDraft({ pinyin: event.currentTarget.value })}
+              placeholder="chuáng qián míng yuè guāng"
+              rows={5}
+            />
+            <Textarea
+              label="译文（可选，需与原文逐行对应）"
+              value={editor.draft.translation}
+              onChange={(event) => updateDraft({ translation: event.currentTarget.value })}
+              placeholder="明亮的月光洒在床前。"
+              rows={5}
+            />
+            <div className="span-2">
+              <Textarea
+                label="注释（每行一条，可选）"
                 value={editor.draft.notes}
-                onValueChange={(value) => updateDraft({ notes: value })}
+                onChange={(event) => updateDraft({ notes: event.currentTarget.value })}
                 placeholder="疑：好像。"
-                aria-label="注释"
                 rows={4}
               />
             </div>
-            <div className="field field-wide">
-              <span className="field-label">赏析（可选）</span>
-              <GlassTextarea
+            <div className="span-2">
+              <Textarea
+                label="赏析（可选）"
                 value={editor.draft.appreciation}
-                onValueChange={(value) => updateDraft({ appreciation: value })}
+                onChange={(event) => updateDraft({ appreciation: event.currentTarget.value })}
                 placeholder="语言明白如话，写尽羁旅思乡之情。"
-                aria-label="赏析"
                 rows={6}
               />
             </div>
           </div>
-          <p className="settings-note">标题与原文必填；拼音、译文要么留空，要么与原文行数一致。留空的内容可在保存后通过「重试生成」交给 AI 补全。</p>
+          <p className="section-note">
+            标题与原文必填；拼音、译文要么留空，要么与原文行数一致。留空的内容可在保存后通过「重试生成」交给 AI 补全。
+          </p>
           <div className="row">
-            <Button variant="filled" onClick={() => void saveEditor()} loading={saving}>
+            <Button onClick={() => void saveEditor()} loading={saving}>
               {editor.mode === "create" ? "新增" : "保存"}
             </Button>
-            <Button variant="glass" onClick={() => setEditor(null)} disabled={saving}>
+            <Button variant="secondary" onClick={() => setEditor(null)} disabled={saving}>
               取消
             </Button>
           </div>
@@ -588,295 +633,306 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
       {editor ? null : (
         <>
-      <form className="classics-search" onSubmit={runSearch}>
-        <input
-          className="classics-search-input"
-          value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
-          placeholder="按作者或题目搜索，例如：李白、静夜思"
-          aria-label="搜索作者或题目"
-        />
-        <Button variant="glass" type="submit" loading={searching} disabled={!query.trim()}>
-          搜索
-        </Button>
-        {hits ? (
-          <Button variant="glass" onClick={() => setHits(null)}>
-            取消
-          </Button>
-        ) : null}
-      </form>
-
-      {hits ? (
-        <div className="classics-results" role="list" aria-label="搜索结果">
-          {hits.length === 0 ? (
-            <p className="classics-result-empty">没有找到与「{searchLabel}」匹配的作品</p>
-          ) : (
-            hits.map((hit) => (
-              <button key={hit.id} type="button" role="listitem" className="classics-result" onClick={() => openHit(hit)}>
-                <span className="classics-result-main">
-                  <strong>{hit.title}</strong>
-                  <span className="classics-result-meta">
-                    {[hit.dynasty, hit.author, hit.genre].filter(Boolean).join(" · ")}
-                  </span>
-                </span>
-                <span className="classics-result-excerpt">{hit.excerpt}</span>
-              </button>
-            ))
-          )}
-        </div>
-      ) : null}
-
-      <div className="classics-tag-groups" aria-label="分类标签">
-        {TAG_GROUPS.map((group) => {
-          const groupTags = tags.filter((tag) => tag.kind === group.kind);
-          const activeValue = group.kind === "genre" ? filter.genre : filter.dynasty;
-          return (
-            <div className="classics-tag-row" key={group.kind}>
-              <span className="classics-tag-label">{group.label}</span>
-              <div className="classics-tags" role="tablist" aria-label={`${group.label}分类`}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!activeValue}
-                  className={`classics-chip${!activeValue ? " is-active" : ""}`}
-                  onClick={() => clearFilter(group.kind)}
-                >
-                  全部
-                </button>
-                {groupTags.map((tag) => {
-                  const active = activeValue === tag.value;
-                  return (
-                    <button
-                      key={tag.value}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      className={`classics-chip${active ? " is-active" : ""}`}
-                      onClick={() => selectTag(tag)}
-                    >
-                      <span>{tag.value}</span>
-                      <small>{tag.count} 篇</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {loading && !work ? (
-        <div className="empty-state">
-          <Spinner aria-label="加载中" />
-          <span>{loadingText}</span>
-        </div>
-      ) : null}
-
-      {!loading && !work ? (
-        <div className="empty-state">
-          <BookIcon />
-          <span>{error || "暂时没有可展示的篇目"}</span>
-          <Button variant="glass" onClick={() => void draw(filter, 0)}>
-            重试
-          </Button>
-        </div>
-      ) : null}
-
-      {work ? (
-        <div className={`classics-layout${qaOpen ? " with-qa" : ""}`}>
-          <div className="classics-main">
-            <Glass className="classics-hero">
-              <div className="classics-title">
-                <span className="classics-meta">
-                  {[work.dynasty, work.author, work.genre].filter(Boolean).join(" · ")}
-                </span>
-                <h2>{work.title}</h2>
-              </div>
-              <div className="classics-hero-actions">
-                {hasPinyin ? (
-                  <SegmentedControl
-                    size="sm"
-                    items={[
-                      { value: "with", label: "含拼音" },
-                      { value: "plain", label: "仅原文" },
-                    ]}
-                    value={showPinyin ? "with" : "plain"}
-                    onValueChange={(value) => setShowPinyin(value === "with")}
-                  />
-                ) : null}
-                <Button variant="glass" size="sm" icon={<EditIcon />} onClick={openEdit}>
-                  编辑
-                </Button>
-              </div>
-            </Glass>
-
-            {loading ? (
-              <div className="classics-hint">
-                <Spinner aria-label="加载中" />
-                <span>{loadingText}</span>
-              </div>
-            ) : null}
-
-            {aidsMissing && !loading ? (
-              <div className="classics-hint">
-                {generating ? <Spinner aria-label="AI 生成中" /> : <InfoIcon />}
-                <span>
-                  {generating
-                    ? "原文已先呈现；AI 正在后台补充拼音、注释、译文与赏析，完成后会自动更新。"
-                    : aiConfigured === false
-                      ? "poems 表中还没有这篇的注释、拼音、译文与赏析；在「设置 · AI 模型」中配置模型后会自动生成并缓存。"
-                      : aiConfigured === true
-                        ? "这篇的注释、拼音、译文与赏析尚未生成完整，AI 调用可能失败了，可重试。"
-                        : "正在检查 AI 模型配置…"}
-                </span>
-                {!generating && aiConfigured === true ? (
-                  <Button variant="glass" size="sm" onClick={() => void generateAids(work)}>
-                    重试生成
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-
-            <section className="classics-card">
-              <div className="classics-card-head">
-                <h3>原文</h3>
-                <span>{work.content.length} 行</span>
-              </div>
-              <div className={`classics-poem${showPinyin && hasPinyin ? " with-pinyin" : ""}`}>
-                {work.content.map((line, index) => (
-                  <div className="classics-line" key={index}>
-                    {showPinyin && hasPinyin ? <span className="classics-pinyin">{work.pinyin[index]}</span> : null}
-                    <span className="classics-text">{line}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {work.notes.length > 0 ? (
-              <section className="classics-card">
-                <div className="classics-card-head">
-                  <h3>注释</h3>
-                </div>
-                <ul className="classics-notes">
-                  {work.notes.map((note, index) => (
-                    <li key={index}>{note}</li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-
-            {work.translation.length > 0 ? (
-              <section className="classics-card">
-                <div className="classics-card-head">
-                  <h3>译文</h3>
-                </div>
-                <div className="classics-prose">
-                  {work.translation.map((line, index) => (
-                    <p key={index}>{line}</p>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {work.appreciation.trim() ? (
-              <section className="classics-card">
-                <div className="classics-card-head">
-                  <h3>赏析</h3>
-                </div>
-                <div className="classics-prose">
-                  {work.appreciation.split(/\n{2,}/).map((para, index) => (
-                    <p key={index}>{para}</p>
-                  ))}
-                </div>
-              </section>
-            ) : null}
+          <div className="classics-filters" role="group" aria-label="分类筛选">
+            <Select
+              label="朝代"
+              options={dynastyOptions}
+              value={filter.dynasty || ALL}
+              onValueChange={(value) => applyFilter("dynasty", value)}
+            />
+            <Select
+              label="体裁"
+              options={genreOptions}
+              value={filter.genre || ALL}
+              onValueChange={(value) => applyFilter("genre", value)}
+            />
+            <Button onClick={nextWork} loading={loading}>
+              <RefreshCw size={16} />
+              换一篇
+            </Button>
           </div>
 
-          {qaOpen ? (
-            <aside className="classics-aside" aria-label="AI 问答">
-              <section className="classics-card classics-qa">
-                <div className="classics-card-head">
-                  <h3>向 AI 提问</h3>
-                  <div className="classics-qa-tools">
-                    <span>已结合本篇原文与现有资料</span>
-                    <Button
-                      variant="glass"
-                      size="sm"
-                      icon={<CloseIcon />}
-                      onClick={() => setQaOpen(false)}
-                      aria-label="收起 AI 问答"
-                    />
+          {!work ? (
+            loading ? (
+              <EmptyState icon={<Spinner />} title={loadingText} description="正在整理原文与资料，请稍候。" />
+            ) : (
+              <EmptyState
+                icon={<BookOpen size={24} strokeWidth={1.5} />}
+                title="暂时没有可展示的篇目"
+                description={error || "换一个朝代或体裁筛选条件试试。"}
+                action={
+                  <Button variant="secondary" onClick={() => void draw(filter, 0)}>
+                    重试
+                  </Button>
+                }
+              />
+            )
+          ) : (
+            <div className={`classics-layout${qaOpen ? " with-qa" : ""}`}>
+              <div className="classics-main">
+                <section className="card classics-reading">
+                  <div className="classics-reading-head">
+                    <div className="classics-title">
+                      <span className="classics-meta">
+                        {[work.dynasty, work.author, work.genre].filter(Boolean).join(" · ")}
+                      </span>
+                      <h2>{work.title}</h2>
+                    </div>
+                    <div className="classics-hero-actions">
+                      {hasPinyin ? (
+                        <SegmentedControl
+                          options={[
+                            { value: "with", label: "含拼音" },
+                            { value: "plain", label: "仅原文" },
+                          ]}
+                          value={showPinyin ? "with" : "plain"}
+                          onValueChange={(value) => setShowPinyin(value === "with")}
+                        />
+                      ) : null}
+                      <Button variant="secondary" size="sm" onClick={openEdit}>
+                        <Pencil size={15} />
+                        编辑
+                      </Button>
+                      <Button
+                        variant={qaOpen ? "primary" : "secondary"}
+                        size="sm"
+                        onClick={() => setQaOpen((open) => !open)}
+                        aria-pressed={qaOpen}
+                      >
+                        <Sparkles size={15} />
+                        {qaOpen ? "收起 AI" : "AI 提问"}
+                      </Button>
+                    </div>
                   </div>
-                </div>
 
-                {aiConfigured === false ? (
-                  <div className="classics-hint">
-                    <InfoIcon />
-                    <span>尚未配置可用的 AI 模型，请到「设置 · AI 模型」中填写接口地址、模型名与密钥。</span>
+                  <div className="classics-reading-body">
+                    {loading ? (
+                      <div className="classics-hint" data-tone="info">
+                        <Spinner label="加载中" />
+                        <span>{loadingText}</span>
+                      </div>
+                    ) : null}
+
+                    {aidsMissing && !loading ? (
+                      <div className="classics-hint">
+                        {generating ? <Spinner label="AI 生成中" /> : <Info size={16} />}
+                        <span>
+                          {generating
+                            ? "原文已先呈现；AI 正在后台补充拼音、注释、译文与赏析，完成后会自动更新。"
+                            : aiConfigured === false
+                              ? "poems 表中还没有这篇的注释、拼音、译文与赏析；在「设置 · AI 模型」中配置模型后会自动生成并缓存。"
+                              : aiConfigured === true
+                                ? "这篇的注释、拼音、译文与赏析尚未生成完整，AI 调用可能失败了，可重试。"
+                                : "正在检查 AI 模型配置…"}
+                        </span>
+                        {!generating && aiConfigured === true ? (
+                          <Button variant="secondary" size="sm" onClick={() => void generateAids(work)}>
+                            重试生成
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <span className="classics-reading-label">原文 · {work.content.length} 行</span>
+                    <div className={`classics-poem${showPinyin && hasPinyin ? " with-pinyin" : ""}`}>
+                      {work.content.map((line, index) => (
+                        <PoemLine
+                          key={index}
+                          text={line}
+                          pinyin={work.pinyin[index] ?? ""}
+                          showPinyin={showPinyin && hasPinyin}
+                        />
+                      ))}
+                    </div>
                   </div>
+                </section>
+
+                {work.notes.length > 0 ? (
+                  <section className="card classics-detail">
+                    <div className="card-head">
+                      <h3>注释</h3>
+                    </div>
+                    <ul className="classics-notes">
+                      {work.notes.map((note, index) => (
+                        <li key={index}>{note}</li>
+                      ))}
+                    </ul>
+                  </section>
                 ) : null}
 
-                {messages.length > 0 ? (
-                  <div className="classics-chat">
-                    {messages.map((item, index) => (
-                      <div className={`classics-bubble is-${item.role}`} key={index}>
-                        <span className="classics-role">{item.role === "user" ? "你" : "AI"}</span>
-                        <div className="classics-bubble-body">
-                          {item.role === "assistant" && item.content ? (
-                            <div
-                              className="classics-markdown"
-                              dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content) }}
-                            />
-                          ) : (
-                            item.content || (asking && index === messages.length - 1 ? "正在思考…" : "")
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="classics-suggestions">
-                    {suggestedQuestions(work).map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        className="classics-suggestion"
-                        onClick={() => void ask(item)}
-                        disabled={asking || aiConfigured === false}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {work.translation.length > 0 ? (
+                  <section className="card classics-detail">
+                    <div className="card-head">
+                      <h3>译文</h3>
+                    </div>
+                    <div className="classics-prose">
+                      {work.translation.map((line, index) => (
+                        <p key={index}>{line}</p>
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
 
-                <div className="classics-ask-row">
-                  <GlassTextarea
-                    value={question}
-                    onValueChange={setQuestion}
-                    placeholder="就这篇作品提问，例如：这首诗好在哪里？"
-                    aria-label="向 AI 提问"
-                    rows={3}
-                    disabled={aiConfigured === false}
-                  />
-                  {asking ? (
-                    <Button variant="glass" onClick={stopAsking}>
-                      停止
-                    </Button>
-                  ) : (
-                    <Button variant="filled" onClick={() => void ask()} disabled={!question.trim() || aiConfigured === false}>
-                      提问
-                    </Button>
-                  )}
-                </div>
-                <p className="settings-note">原文来自 poetry.db；注释、拼音、译文与赏析由 AI 生成后写回数据库，仅供学习参考。</p>
-              </section>
-            </aside>
-          ) : null}
-        </div>
-      ) : null}
+                {work.appreciation.trim() ? (
+                  <section className="card classics-detail">
+                    <div className="card-head">
+                      <h3>赏析</h3>
+                    </div>
+                    <div className="classics-prose">
+                      {work.appreciation.split(/\n{2,}/).map((para, index) => (
+                        <p key={index}>{para}</p>
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+              </div>
+
+              {qaOpen ? (
+                <aside className="classics-aside" aria-label="AI 问答">
+                  <section className="card classics-qa">
+                    <div className="card-head">
+                      <h3>向 AI 提问</h3>
+                      <div className="classics-qa-tools">
+                        <span>已结合本篇原文与资料</span>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label="收起 AI 问答"
+                          onClick={() => setQaOpen(false)}
+                        >
+                          <X size={15} />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {aiConfigured === false ? (
+                      <div className="classics-hint">
+                        <Info size={16} />
+                        <span>尚未配置可用的 AI 模型，请到「设置 · AI 模型」中填写接口地址、模型名与密钥。</span>
+                      </div>
+                    ) : null}
+
+                    {messages.length > 0 ? (
+                      <div className="classics-chat">
+                        {messages.map((item, index) => (
+                          <div className={`classics-bubble is-${item.role}`} key={index}>
+                            <span className="classics-role">{item.role === "user" ? "你" : "AI"}</span>
+                            <div className="classics-bubble-body">
+                              {item.role === "assistant" && item.content ? (
+                                <div
+                                  className="classics-markdown"
+                                  dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content) }}
+                                />
+                              ) : (
+                                item.content || (asking && index === messages.length - 1 ? "正在思考…" : "")
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="classics-suggestions">
+                        {suggestedQuestions(work).map((item) => (
+                          <button
+                            key={item}
+                            type="button"
+                            className="classics-suggestion"
+                            onClick={() => void ask(item)}
+                            disabled={asking || aiConfigured === false}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="classics-ask-row">
+                      <div className="classics-ask-field">
+                        <Textarea
+                          label="输入问题"
+                          value={question}
+                          onChange={(event) => setQuestion(event.currentTarget.value)}
+                          placeholder="就这篇作品提问，例如：这首诗好在哪里？"
+                          rows={3}
+                          disabled={aiConfigured === false}
+                        />
+                        {asking ? (
+                          <Button variant="secondary" size="sm" className="classics-ask-submit" onClick={stopAsking}>
+                            停止
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            className="classics-ask-submit"
+                            onClick={() => void ask()}
+                            disabled={!question.trim() || aiConfigured === false}
+                          >
+                            提问
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="section-note">
+                      原文来自 poetry.db；注释、拼音、译文与赏析由 AI 生成后写回数据库，仅供学习参考。
+                    </p>
+                  </section>
+                </aside>
+              ) : null}
+            </div>
+          )}
         </>
       )}
+
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent
+          className="classics-search-dialog"
+          title="搜索作品"
+          description="按作者或题目搜索，点击结果直接打开该篇。"
+        >
+          <div className="classics-search-modal">
+            <form className="classics-search" onSubmit={runSearch}>
+              <SearchField
+                label="搜索作者或题目"
+                value={query}
+                onValueChange={setQuery}
+                placeholder="例如：李白、静夜思"
+                autoFocus
+              />
+              <Button variant="secondary" type="submit" loading={searching} disabled={!query.trim()}>
+                搜索
+              </Button>
+            </form>
+
+            {hits ? (
+              hits.length === 0 ? (
+                <p className="classics-result-empty">没有找到与「{searchLabel}」匹配的作品</p>
+              ) : (
+                <div className="classics-results" role="list" aria-label="搜索结果">
+                  {hits.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      role="listitem"
+                      className="classics-result"
+                      onClick={() => openHit(hit)}
+                    >
+                      <span className="classics-result-main">
+                        <strong>{hit.title}</strong>
+                        <span className="classics-result-meta">
+                          {[hit.dynasty, hit.author, hit.genre].filter(Boolean).join(" · ")}
+                        </span>
+                      </span>
+                      <span className="classics-result-excerpt">{hit.excerpt}</span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              <p className="classics-result-empty">输入关键词后点击搜索，或按回车。</p>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

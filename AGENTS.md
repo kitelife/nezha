@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-NeZha (哪吒 / 小能手) is a MyGo desktop app: a Go backend (module `github.com/xiayf/nezha`, built on `github.com/egoist/mygo`) with a React + TypeScript + Glisse frontend. MyGo binds Go services to the page and generates the typed client.
+NeZha (哪吒 / 小能手) is a MyGo desktop app: a Go backend (module `github.com/xiayf/nezha`, built on `github.com/egoist/mygo`) with a React + TypeScript + Vite frontend built from vendored [Arc (uiarc)](https://uiarc.dev) components. MyGo binds Go services to the page and generates the typed client.
 
 ```
 main.go               # App lifecycle, windows, tray, menu, service registration
@@ -18,8 +18,9 @@ src/                  # Frontend (React + Vite)
   App.tsx             # Main shell and tool routing
   mygo.ts             # Generated binding client; do not edit by hand
   pages/              # One component per tool, plus Settings
-  components/         # Shared UI: ui.tsx, Toast.tsx, icons.tsx
-  lib/                # errors.ts and other framework-free helpers
+  components/         # Shared UI: ui.tsx, Toast.tsx
+  components/arc/     # Vendored Arc components + foundation.css design tokens
+  lib/                # errors.ts, theme.ts, markdown.ts, motion-tokens.ts
 public/               # guide.html, marked.min.js, assets, favicon
 resources/            # Build/runtime resources: icon.png, tray.png
 docs/                 # Design notes (NEPs)
@@ -40,9 +41,9 @@ go.mod
 
 ## Coding Style & Naming Conventions
 
-- **TypeScript/React:** 2-space indentation, functional components with hooks, single-file components in `src/pages/` or `src/components/`.
+- **TypeScript/React:** 2-space indentation, functional components with hooks, single-file pages in `src/pages/`. Vendored Arc components live in `src/components/arc/<id>/` and are ours to edit.
 - **Go:** `gofmt` formatting; snake_case for unexported identifiers. Bound service methods are exported and become lowerCamelCase in the generated client (`Fix` → `fix`).
-- **Imports:** Group by external → internal; use named imports from Glisse.
+- **Imports:** Group by external → internal. Import Arc components from `src/components/arc/<id>/<id>`; `@/*` maps to `src/*` in `tsconfig.json` and `vite.config.ts`.
 - Do not edit `src/mygo.ts`; change the Go service and run `bun run generate`.
 - No frontend linter is configured; follow existing patterns.
 
@@ -60,6 +61,8 @@ go.mod
 
 ## Architecture Notes
 
+- The shell in `src/App.tsx` uses a floating bottom dock: four primary tabs (`classics`, `share`, `qr`, `more`), with `more` opening a secondary tray (`video`, `zip`, `key`, `json`). Pages stay mounted and are toggled with `hidden`. Settings opens from the title-bar gear.
+- Arc components read semantic tokens from `src/components/arc/foundation.css`. Root `data-theme` (light/dark) and `data-accent` drive the palette; `useTheme` in `src/lib/theme.ts` resolves the system preference.
 - Frontend calls Go through the generated client in `src/mygo.ts` (e.g. `Video.fix(inputs, progress)`); errors reject and can be formatted with `errorMessage` from `src/lib/errors.ts`.
 - Long-running work streams progress through `mygo.Channel[T]`; pages construct one with `new Channel<T>(...)` from `mygo-runtime`.
 - File drops arrive via `onFileDrop` from `mygo-runtime`, which supplies absolute paths DOM events lack.

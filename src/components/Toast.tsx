@@ -1,72 +1,36 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
-import { Glass } from "glisse";
+import { useCallback, type ReactNode } from "react";
 
-import { CheckIcon, CloseIcon, InfoIcon, WarningIcon } from "./icons";
+import {
+  ToastStack,
+  ToastStackProvider,
+  useToastStack,
+  type ToastType,
+} from "./arc/toast-stack/toast-stack";
 
 export type ToastKind = "success" | "error" | "warning" | "info";
-
-interface ToastItem {
-  id: number;
-  kind: ToastKind;
-  text: string;
-}
 
 interface ToastApi {
   show: (kind: ToastKind, text: string) => void;
 }
 
-const ToastContext = createContext<ToastApi | null>(null);
-
-const iconOf: Record<ToastKind, ReactNode> = {
-  success: <CheckIcon />,
-  error: <CloseIcon />,
-  warning: <WarningIcon />,
-  info: <InfoIcon />,
-};
-
-function ToastCard({ item, onDone }: { item: ToastItem; onDone: (id: number) => void }) {
+export function ToastProvider({ children }: { children: ReactNode }) {
   return (
-    <Glass className={`toast toast-${item.kind}`}>
-      <span className="toast-icon">{iconOf[item.kind]}</span>
-      <span className="toast-text">{item.text}</span>
-      <button type="button" className="toast-close" aria-label="关闭" onClick={() => onDone(item.id)}>
-        <CloseIcon />
-      </button>
-    </Glass>
+    <ToastStackProvider>
+      {children}
+      <ToastStack position="bottom-right" label="通知" visibleToasts={3} />
+    </ToastStackProvider>
   );
 }
 
-export function ToastProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<ToastItem[]>([]);
-  const next = useRef(0);
-
-  const remove = useCallback((id: number) => {
-    setItems((all) => all.filter((item) => item.id !== id));
-  }, []);
-
+// useToast keeps the call sites small: a kind and a message become an Arc toast.
+export function useToast(): ToastApi {
+  const { toast } = useToastStack();
   const show = useCallback(
     (kind: ToastKind, text: string) => {
-      const id = ++next.current;
-      setItems((all) => [...all, { id, kind, text }]);
-      window.setTimeout(() => remove(id), kind === "error" ? 5000 : 3200);
+      const type: ToastType = kind;
+      toast({ type, title: text });
     },
-    [remove],
+    [toast],
   );
-
-  return (
-    <ToastContext.Provider value={{ show }}>
-      {children}
-      <div className="toast-stack" role="status" aria-live="polite">
-        {items.map((item) => (
-          <ToastCard key={item.id} item={item} onDone={remove} />
-        ))}
-      </div>
-    </ToastContext.Provider>
-  );
-}
-
-export function useToast(): ToastApi {
-  const toast = useContext(ToastContext);
-  if (!toast) throw new Error("useToast must be used within a ToastProvider");
-  return toast;
+  return { show };
 }

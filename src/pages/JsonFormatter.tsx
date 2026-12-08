@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Button, Glass } from "glisse";
+import { Code, Copy } from "lucide-react";
 
 import { Desktop } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { useToast } from "../components/Toast";
-import { GlassTextarea, ToolHeader } from "../components/ui";
-import { CodeIcon, CopyIcon } from "../components/icons";
+import { PageHeader } from "../components/ui";
+import { Button } from "../components/arc/button/button";
+import { Textarea } from "../components/arc/textarea/textarea";
 
 function formatJson(input: string): string {
   JSON.parse(input);
@@ -117,42 +118,40 @@ function JsonFormatter() {
   };
 
   return (
-    <div className="tool">
-      <ToolHeader title="JSON 格式化" hint="校验并美化 JSON，支持复制格式化结果。">
-        <Button variant="filled" icon={<CodeIcon />} onClick={onFormat}>
+    <div className="page">
+      <PageHeader title="JSON 格式化" hint="校验并美化 JSON，支持复制格式化结果。">
+        <Button onClick={onFormat}>
+          <Code size={16} />
           格式化
         </Button>
-      </ToolHeader>
+      </PageHeader>
 
-      <div className="split">
-        <section className="pane">
-          <div className="pane-head">
-            <h2>输入</h2>
-          </div>
-          <GlassTextarea
+      <div className="json-grid">
+        <section className="json-pane">
+          <Textarea
+            className="mono"
+            label="输入"
             value={input}
-            onValueChange={setInput}
+            onChange={(event) => setInput(event.currentTarget.value)}
             placeholder='输入 JSON 字符串，例如：{"name":"foo","value":3.14}'
-            aria-label="JSON 输入"
-            rows={14}
-            mono
+            rows={16}
+            spellCheck={false}
           />
         </section>
 
-        <section className="pane">
-          <div className="pane-head">
+        <section className="json-pane">
+          <div className="json-pane-head">
             <h2>结果</h2>
-            <Button size="sm" icon={<CopyIcon />} onClick={onCopy} disabled={!output}>
+            <Button variant="secondary" size="sm" onClick={onCopy} disabled={!output}>
+              <Copy size={15} />
               复制
             </Button>
           </div>
-          <Glass className="json-pane">
-            {output ? (
-              <pre className="json-output mono" dangerouslySetInnerHTML={{ __html: highlightJson(output) }} />
-            ) : (
-              <span className="json-empty">格式化后的 JSON 将显示在这里</span>
-            )}
-          </Glass>
+          {output ? (
+            <pre className="json-output mono" dangerouslySetInnerHTML={{ __html: highlightJson(output) }} />
+          ) : (
+            <div className="json-empty">格式化后的 JSON 将显示在这里</div>
+          )}
         </section>
       </div>
     </div>

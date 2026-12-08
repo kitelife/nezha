@@ -1,46 +1,32 @@
-import type { KeyboardEvent, ReactNode, TextareaHTMLAttributes } from "react";
-import { Glass } from "glisse";
+import type { KeyboardEvent, ReactNode } from "react";
+import { Check, Loader2, X } from "lucide-react";
 
-import { CheckIcon, CloseIcon } from "./icons";
-
-interface GlassTextareaProps
-  extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "defaultValue" | "onChange"> {
-  value: string;
-  onValueChange: (value: string) => void;
-  mono?: boolean;
-}
-
-export function GlassTextarea({ value, onValueChange, mono, className, ...props }: GlassTextareaProps) {
+export function PageHeader({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
-    <Glass className={`glass-textarea${className ? ` ${className}` : ""}`}>
-      <textarea
-        value={value}
-        onChange={(event) => onValueChange(event.currentTarget.value)}
-        className={mono ? "mono" : undefined}
-        {...props}
-      />
-    </Glass>
-  );
-}
-
-export function ToolHeader({ title, hint, children }: { title: string; hint?: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="tool-head">
-      <div className="tool-head-text">
+    <header className="page-head">
+      <div className="page-head-text">
         <h1>{title}</h1>
         {hint ? <p>{hint}</p> : null}
       </div>
-      {children ? <div className="tool-head-actions">{children}</div> : null}
+      {children ? <div className="page-head-actions">{children}</div> : null}
     </header>
   );
 }
 
 export function Banner({ ok, children }: { ok: boolean; children: ReactNode }) {
   return (
-    <Glass className="banner" data-tone={ok ? "ok" : "bad"}>
-      <span className="banner-icon">{ok ? <CheckIcon /> : <CloseIcon />}</span>
+    <div className="banner" data-tone={ok ? "ok" : "bad"}>
+      <span className="banner-icon">{ok ? <Check size={19} /> : <X size={19} />}</span>
       <span>{children}</span>
-    </Glass>
+    </div>
   );
 }
 
@@ -54,32 +40,31 @@ interface DropZoneProps {
 }
 
 export function DropZone({ icon, title, hint, onClick, disabled, className }: DropZoneProps) {
-  const activate = () => {
-    if (!disabled) onClick?.();
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return;
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      activate();
+      onClick?.();
     }
   };
   return (
-    <Glass
-      interactive={!disabled}
-      role="button"
-      tabIndex={disabled ? -1 : 0}
-      aria-disabled={disabled || undefined}
-      data-disabled={disabled ? "" : undefined}
+    <button
+      type="button"
       className={`dropzone${className ? ` ${className}` : ""}`}
-      onClick={activate}
+      onClick={onClick}
       onKeyDown={onKeyDown}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => event.preventDefault()}
+      disabled={disabled}
     >
       <span className="dropzone-icon">{icon}</span>
       <strong className="dropzone-title">{title}</strong>
       <span className="dropzone-hint">{hint}</span>
-    </Glass>
+    </button>
+  );
+}
+
+export function Spinner({ label }: { label?: string }) {
+  return (
+    <span className="spinner" role="status" aria-label={label ?? "加载中"}>
+      <Loader2 size={18} aria-hidden="true" />
+    </span>
   );
 }

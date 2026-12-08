@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-NeZha (哪吒) is a MyGo desktop utility app. Window title: "小能手". App identifier: `com.xiayf.nezha`. The backend is Go (github.com/egoist/mygo); the frontend is React 19 + TypeScript + Vite 7 + Ant Design 5.
+NeZha (哪吒) is a MyGo desktop utility app. Window title: "小能手". App identifier: `com.xiayf.nezha`. The backend is Go (github.com/egoist/mygo); the frontend is React 19 + TypeScript + Vite 7 using the [Arc (uiarc)](https://uiarc.dev) component library, vendored under `src/components/arc` and themed by `foundation.css`.
 
 ## Commands
 
@@ -20,7 +20,7 @@ Prerequisites: Bun 1.x, Go 1.21+, `ffmpeg` on `PATH`; `7z` optional. MyGo builds
 ## Architecture
 
 ```
-Frontend (React + TypeScript + Vite + Ant Design)
+Frontend (React + TypeScript + Vite + Arc/uiarc)
     │
     │  generated client in src/mygo.ts  ← mygo-runtime
     ▼
@@ -33,13 +33,15 @@ Backend (Go, package main)
         └── db/fileshare.db
 ```
 
+**UI kit:** Arc components are vendored source under `src/components/arc/<id>/` (Button, Input, Textarea, Select, Switch, Dialog, ToastStack, SegmentedControl, ChipGroup, EmptyState, Progress, PasswordField, SearchField, ...). They read semantic CSS variables from `src/components/arc/foundation.css`; `src/lib/motion-tokens.ts` holds the shared motion presets. Vendored files are ours to edit, but prefer changing tokens over hard-coded colors. The `@/*` alias maps to `src/*` in both `tsconfig.json` and `vite.config.ts`.
+
 **IPC pattern:** Services in `service_*.go` are registered with `mygo.Bind(...)` in `main.go`. Exported methods become lowerCamelCase functions in `src/mygo.ts` (`Fix` → `Video.fix`). Go errors reject the page promise with `CallError`; format them with `errorMessage` from `src/errors.ts`.
 
 **Streaming:** long-running methods take `*mygo.Channel[T]`; the page constructs `new Channel<T>((value) => ...)` from `mygo-runtime`. Closing the channel cancels the method context.
 
 **Drag and drop:** use `onFileDrop` from `mygo-runtime`; DOM drop events do not carry absolute paths.
 
-**Menu routing:** `App.tsx` uses a `currentMenu` state string (`'1'`, `'2'`, `'5'`, ...) to conditionally render feature components — no router library. The native menu opens the guide window from Go (`openGuideWindow` in `main.go`).
+**Navigation:** `App.tsx` renders a floating bottom dock with four primary tabs (`classics`, `share`, `qr`, `more`) and a settings gear in the title bar. The `more` tab opens a secondary tray (`video`, `zip`, `key`, `json`); tab icons sit above their labels. Pages stay mounted and are hidden with the `hidden` attribute — no router library. The native menu opens the guide window from Go (`openGuideWindow` in `main.go`).
 
 **Do not edit `src/mygo.ts`:** change the Go service, then run `bun run generate`.
 
@@ -47,19 +49,21 @@ Backend (Go, package main)
 
 ## Current Features
 
-| Menu key | Component | Go service methods |
+| Dock key | Component | Go service methods |
 |----------|-----------|--------------------|
-| `1` — 视频修复 | `FixVideoForm` (in `App.tsx`) | `Video.fix` — `ffmpeg -y -i <in> -c copy <out>`, streams `FixProgress` |
-| `2` — 二维码生成 | `QrCodeGenerator.tsx` | `QrCode.save` (dialog + PNG write), `Desktop.copyImage` |
-| `5` — 文件分享 | `FileShare.tsx` | `Share.upload/list/delete`, `Files.pickFile` |
-| `4` — JSON 格式化 | `JsonFormatter.tsx` | `Desktop.copyText` |
-| `8` — 压缩加密 | `ZipEncrypt.tsx` | `Archive.detect7z/compress`, `Files.pickFile/pickFolder`, `Desktop.openFolder` |
-| `9` — 应用密钥 | `SecretHash.tsx` | `Desktop.copyText` |
+| `classics` — 古文赏析 | `Classics.tsx` | `Classics.tags/random/get/search/create/update/generateAids/ask`, `Settings.load` |
+| `share` — 文件分享 | `FileShare.tsx` | `Share.upload/list/delete`, `Files.pickFile` |
+| `qr` — 二维码生成 | `QrCodeGenerator.tsx` | `QrCode.save` (dialog + PNG write), `Desktop.copyImage` |
+| `video` (更多) — 视频修复 | `VideoFix.tsx` | `Video.fix` — `ffmpeg -y -i <in> -c copy <out>`, streams `FixProgress` |
+| `zip` (更多) — 压缩加密 | `ZipEncrypt.tsx` | `Archive.detect7z/compress`, `Files.pickFile/pickFolder`, `Desktop.openFolder` |
+| `key` (更多) — 应用密钥 | `SecretHash.tsx` | `Desktop.copyText` |
+| `json` (更多) — JSON 格式化 | `JsonFormatter.tsx` | `Desktop.copyText` |
+| `settings` — 设置 | `Settings.tsx` | `Settings.load/save`, `Files.pickFile` |
 
 ## Conventions
 
-- UI text is in Chinese; error/warning messages shown via `message.useMessage()` from Ant Design.
-- Frontend components: single-file in `src/`, 2-space indent, functional components with hooks.
+- UI text is in Chinese; report results and errors with `useToast().show(kind, text)` from `src/components/Toast.tsx` (backed by the Arc ToastStack).
+- Frontend pages are single-file components in `src/pages/`; vendored Arc components live in `src/components/arc/`. 2-space indent, functional components with hooks.
 - Go: `gofmt`; bound services live in `service_*.go` under `package main`; logic that can be tested alone goes in `internal/`.
 - Tests: `<name>_test.go` in the same package, using `t.TempDir()`/`t.Setenv()`.
 - Commit messages: brief, Chinese or English.

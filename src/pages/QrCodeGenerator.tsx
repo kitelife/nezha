@@ -1,12 +1,14 @@
 import { useState } from "react";
 import QRCode from "qrcode";
-import { Button, Glass } from "glisse";
+import { Copy, Download, QrCode as QrCodeIcon } from "lucide-react";
 
 import { Desktop, QrCode } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { useToast } from "../components/Toast";
-import { GlassTextarea, ToolHeader } from "../components/ui";
-import { CopyIcon, DownloadIcon, QrIcon } from "../components/icons";
+import { PageHeader } from "../components/ui";
+import { Button } from "../components/arc/button/button";
+import { Textarea } from "../components/arc/textarea/textarea";
+import { EmptyState } from "../components/arc/empty-state/empty-state";
 
 function QrCodeGenerator() {
   const toast = useToast();
@@ -43,8 +45,7 @@ function QrCodeGenerator() {
   const onDownload = async () => {
     if (!qrDataUrl) return;
     try {
-      const filePath = await QrCode.save(qrDataUrl);
-      if (!filePath) return;
+      await QrCode.save(qrDataUrl);
       toast.show("success", "二维码已保存");
     } catch (e) {
       toast.show("error", `保存失败：${errorMessage(e)}`);
@@ -52,43 +53,51 @@ function QrCodeGenerator() {
   };
 
   return (
-    <div className="tool">
-      <ToolHeader title="二维码生成" hint="把任意文本或链接生成可扫描的二维码。" />
+    <div className="page">
+      <PageHeader title="二维码生成" hint="把任意文本或链接生成可扫描的二维码。" />
 
-      <GlassTextarea
-        value={text}
-        onValueChange={setText}
-        placeholder="输入要生成二维码的文本或链接"
-        aria-label="二维码内容"
-        rows={5}
-      />
+      <div className="qr-layout">
+        <section className="card">
+          <Textarea
+            label="二维码内容"
+            description="支持纯文本或链接，生成后可复制图片或保存到本地。"
+            value={text}
+            onChange={(event) => setText(event.currentTarget.value)}
+            placeholder="输入要生成二维码的文本或链接"
+            rows={6}
+          />
+          <div className="row row-end">
+            <Button size="lg" onClick={onGenerate}>
+              <QrCodeIcon size={16} />
+              生成二维码
+            </Button>
+          </div>
+        </section>
 
-      <div className="row row-end">
-        <Button variant="filled" size="lg" icon={<QrIcon />} onClick={onGenerate}>
-          生成二维码
-        </Button>
+        {qrDataUrl ? (
+          <div className="qr-preview">
+            <div className="qr-frame">
+              <img alt="二维码" src={qrDataUrl} />
+            </div>
+            <div className="qr-actions">
+              <Button variant="secondary" onClick={onCopy}>
+                <Copy size={16} />
+                复制到剪贴板
+              </Button>
+              <Button variant="secondary" onClick={onDownload}>
+                <Download size={16} />
+                保存图片
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <EmptyState
+            icon={<QrCodeIcon size={24} strokeWidth={1.5} />}
+            title="还没有二维码"
+            description="输入内容并点击「生成二维码」，结果会显示在这里。"
+          />
+        )}
       </div>
-
-      {qrDataUrl ? (
-        <Glass className="qr-card">
-          <div className="qr-frame">
-            <img alt="二维码" src={qrDataUrl} />
-          </div>
-          <div className="qr-actions">
-            <Button icon={<CopyIcon />} onClick={onCopy}>
-              复制到剪贴板
-            </Button>
-            <Button icon={<DownloadIcon />} onClick={onDownload}>
-              保存图片
-            </Button>
-          </div>
-        </Glass>
-      ) : (
-        <div className="empty-state">
-          <QrIcon />
-          <span>生成的二维码会显示在这里</span>
-        </div>
-      )}
     </div>
   );
 }
