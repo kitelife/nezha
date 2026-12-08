@@ -1,0 +1,55 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [main]
+    # Both "v1.0.0" and "1.0.0" release the version.
+    tags: ["v*", "[0-9]*"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # An arm64 runner builds both targets: Go cross-compiles darwin/amd64,
+    # and signing and the disk images only need macOS, not the target arch.
+    # GitHub retired the macos-14 image on 2026-11-02.
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: write # for the draft release of a v* tag
+    steps:
+      - uses: actions/checkout@v4
+
+      # mygo build runs buildCommand with bun.
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - run: bun install --frozen-lockfile
+
+      # mygo build runs buildCommand (tsc + vite build), then compiles each
+      # target and makes build/darwin-arm64/nezha-<version>-arm64.dmg and
+      # build/darwin-amd64/nezha-<version>-amd64.dmg.
+      - run: bun run build -- -platform darwin/arm64,darwin/amd64
+
+      - run: ls -lh build/darwin-*/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nezha-macos
+          path: build/darwin-*/*.dmg
+          if-no-files-found: error
+
+      # Pushing a version tag publishes a release with both disk images.
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: build/darwin-*/*.dmg
+          generate_release_notes: true
