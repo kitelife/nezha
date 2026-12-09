@@ -14,10 +14,13 @@ export interface AIProviderSettings {
 }
 
 /**
- * AISettings selects the model service questions are sent to. Proxy is an
- * optional HTTP proxy for model requests, such as http://127.0.0.1:7897.
+ * AISettings selects where questions go: a model service or the local
+ * logoscode CLI. Proxy is an optional HTTP proxy for model requests, such as
+ * http://127.0.0.1:7897.
  */
 export interface AISettings {
+  engine: string;
+  logoscode: LogoscodeSettings;
   providers: AIProviderSettings[];
   active_index: number;
   proxy: string;
@@ -83,10 +86,32 @@ export interface Hit {
   excerpt: string;
 }
 
+/** LogEntry is one log line with the time it was written. */
+export interface LogEntry {
+  time: string;
+  message: string;
+}
+
+/** LogoscodeSettings configures the local logoscode CLI engine. */
+export interface LogoscodeSettings {
+  command: string;
+  model: string;
+  extra_args: string;
+}
+
 /** Message is one turn of a conversation: "user" or "assistant". */
 export interface Message {
   role: string;
   content: string;
+}
+
+/**
+ * SearchResult is one page of search hits and whether more rows remain after
+ * it, so the page can offer to load the next page from the database.
+ */
+export interface SearchResult {
+  hits: Hit[];
+  has_more: boolean;
 }
 
 /** SettingsData is everything the settings page reads and writes. */
@@ -134,6 +159,8 @@ export interface Work {
 
 /** System describes the running application to the frontend. */
 export const System = {
+  /** Logs returns the runtime log lines from the last hour, oldest first. */
+  logs: bind<[], LogEntry[]>("System.Logs", () => []),
   /** Platform returns the operating system the app runs on, e.g. "darwin". */
   platform: bind<[], string>("System.Platform", () => []),
   /** Version returns the application version. */
@@ -261,8 +288,12 @@ export const Classics = {
    * row is returned as-is; the page generates missing aids in the background.
    */
   random: bind<[string, string, number], Work>("Classics.Random", (dynasty: string, genre: string, excludeID: number) => [dynasty, genre, excludeID]),
-  /** Search matches the keyword against author and title. */
-  search: bind<[string], Hit[]>("Classics.Search", (keyword: string) => [keyword]),
+  /**
+   * Search matches the title and author terms, requiring both when they are both
+   * given. Empty terms are ignored. Results are paged: offset skips earlier hits
+   * and limit caps the page size, defaulting to classics.SearchLimit.
+   */
+  search: bind<[string, string, number, number], SearchResult>("Classics.Search", (title: string, author: string, offset: number, limit: number) => [title, author, offset, limit]),
   /** Tags lists the dynasty and genre values used as browsing labels. */
   tags: bind<[], Tag[]>("Classics.Tags", () => []),
   /** Update saves edits to an existing work and returns the stored row. */

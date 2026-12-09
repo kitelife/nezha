@@ -40,7 +40,7 @@
 | **二维码生成** | 任意文本 / 链接生成二维码，支持复制图片到剪贴板、保存为 PNG | — |
 | **应用密钥** | 将输入的 app key 与随机 UUID 拼接后做 SHA-256，生成可复制的密钥摘要 | — |
 | **JSON 格式化** | 校验并美化 JSON，带语法高亮，一键复制结果 | — |
-| **设置中心** | 主题（跟随系统 / 浅色 / 深色）、自定义 `ffmpeg` 与 `7z` 路径、配置 COS 与 AI 模型（OpenAI 兼容 / Anthropic）及 AI 代理，无需手改配置文件 | — |
+| **设置中心** | 主题（跟随系统 / 浅色 / 深色）、自定义 `ffmpeg` 与 `7z` 路径、配置 COS 与 AI 模型（OpenAI 兼容 / Anthropic / 本地 logoscode）及 AI 代理，无需手改配置文件 | — |
 
 > 古文赏析读取 `poetry.db`（`poems` 表至少包含 `title` / `dynasty` / `author` / `genre` / `content`）。应用依次在 `~/.x-nezha/`、应用资源目录、可执行文件目录与当前工作目录查找该文件，也可用 `NEZHA_POETRY_DB` 指定路径。首次选中某篇时，若 `pinyin`、`notes`、`translation`、`appreciation` 缺失且已配置 AI 模型，会生成并写回 `poems` 表，之后直接复用缓存。页面上也可新增或编辑作品，保存后写回 `poems` 表；拼音与译文需与原文逐行对应，留空则可稍后由 AI 生成。AI 请求默认走系统代理或 `HTTPS_PROXY`，也可在「设置 · AI 模型」中填写独立代理地址（如 `http://127.0.0.1:7897`）。
 

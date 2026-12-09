@@ -64,6 +64,16 @@ type Hit struct {
 	Excerpt string `json:"excerpt"`
 }
 
+// SearchResult is one page of search hits and whether more rows remain after
+// it, so the page can offer to load the next page from the database.
+type SearchResult struct {
+	Hits    []Hit `json:"hits"`
+	HasMore bool  `json:"has_more"`
+}
+
+// SearchLimit is the default number of hits returned per page.
+const SearchLimit = 50
+
 // Aids is the material generated for one work.
 type Aids struct {
 	Pinyin       []string `json:"pinyin"`
@@ -269,27 +279,52 @@ func (l *Library) Random(dynasty, genre string, excludeID int64) (Work, error) {
 	return w, nil
 }
 
-// Search matches the keyword against author and title, returning the closest
-// matches first.
-func (l *Library) Search(keyword string, limit int) ([]Hit, error) {
-	keyword = strings.TrimSpace(keyword)
-	if keyword == "" {
-		return []Hit{}, nil
+// Search matches the title and author terms against the corresponding columns,
+// combining them with AND when both are given and matching either one when
+// only one is. Exact matches and shorter titles come first. When limit is 0
+// (or out of range) SearchLimit hits are returned; offset skips earlier hits
+// so the page can load more.
+func (l *Library) Search(title, author string, offset, limit int) (SearchResult, error) {
+	title = strings.TrimSpace(title)
+	author = strings.TrimSpace(author)
+	if title == "" && author == "" {
+		return SearchResult{Hits: []Hit{}}, nil
 	}
 	if limit <= 0 || limit > 100 {
-		limit = 30
+		limit = SearchLimit
 	}
-	like := "%" + escapeLike(keyword) + "%"
-	rows, err := l.db.Query(
-		`SELECT id, title, dynasty, author, genre, content FROM poems
-		 WHERE author LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\'
-		 ORDER BY CASE WHEN title = ? THEN 0 WHEN author = ? THEN 1 ELSE 2 END,
-		          LENGTH(title), id
-		 LIMIT ?`,
-		like, like, keyword, keyword, limit,
+	if offset < 0 {
+		offset = 0
+	}
+
+	var (
+		where     []string
+		whereArgs []any
+		order     []string
+		orderArgs []any
 	)
+	if title != "" {
+		where = append(where, `title LIKE ? ESCAPE '\'`)
+		whereArgs = append(whereArgs, "%"+escapeLike(title)+"%")
+		order = append(order, "CASE WHEN title = ? THEN 0 ELSE 1 END")
+		orderArgs = append(orderArgs, title)
+	}
+	if author != "" {
+		where = append(where, `author LIKE ? ESCAPE '\'`)
+		whereArgs = append(whereArgs, "%"+escapeLike(author)+"%")
+		order = append(order, "CASE WHEN author = ? THEN 0 ELSE 1 END")
+		orderArgs = append(orderArgs, author)
+	}
+	order = append(order, "LENGTH(title)", "id")
+
+	query := `SELECT id, title, dynasty, author, genre, content FROM poems
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY ` + strings.Join(order, ", ") + `
+		LIMIT ? OFFSET ?`
+	args := append(append(whereArgs, orderArgs...), limit+1, offset)
+	rows, err := l.db.Query(query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("搜索作品失败: %w", err)
+		return SearchResult{}, fmt.Errorf("搜索作品失败: %w", err)
 	}
 	defer rows.Close()
 
@@ -303,7 +338,7 @@ func (l *Library) Search(keyword string, limit int) ([]Hit, error) {
 			content string
 		)
 		if err := rows.Scan(&hit.ID, &hit.Title, &dynasty, &author, &genre, &content); err != nil {
-			return nil, fmt.Errorf("读取搜索结果失败: %w", err)
+			return SearchResult{}, fmt.Errorf("读取搜索结果失败: %w", err)
 		}
 		hit.Dynasty = dynasty.String
 		hit.Author = author.String
@@ -312,9 +347,13 @@ func (l *Library) Search(keyword string, limit int) ([]Hit, error) {
 		hits = append(hits, hit)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("读取搜索结果失败: %w", err)
+		return SearchResult{}, fmt.Errorf("读取搜索结果失败: %w", err)
 	}
-	return hits, nil
+	hasMore := len(hits) > limit
+	if hasMore {
+		hits = hits[:limit]
+	}
+	return SearchResult{Hits: hits, HasMore: hasMore}, nil
 }
 
 // SaveAids writes the generated material into the row, keeping any aid that

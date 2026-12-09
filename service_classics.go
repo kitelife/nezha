@@ -136,13 +136,15 @@ func (Classics) GenerateAids(id int64) (classics.Work, error) {
 	return ensureAids(lib, w), nil
 }
 
-// Search matches the keyword against author and title.
-func (Classics) Search(keyword string) ([]classics.Hit, error) {
+// Search matches the title and author terms, requiring both when they are both
+// given. Empty terms are ignored. Results are paged: offset skips earlier hits
+// and limit caps the page size, defaulting to classics.SearchLimit.
+func (Classics) Search(title string, author string, offset int, limit int) (classics.SearchResult, error) {
 	lib, err := classicsLib()
 	if err != nil {
-		return nil, err
+		return classics.SearchResult{}, err
 	}
-	return lib.Search(keyword, 30)
+	return lib.Search(title, author, offset, limit)
 }
 
 // Create adds a manually entered work to the library and returns the stored
@@ -178,9 +180,18 @@ func (Classics) Ask(ctx context.Context, workID int64, history []ai.Message, out
 	}
 	cfg, err := loadClassicsAIConfig()
 	if err != nil {
+		log.Printf("classics: 提问读取 AI 配置失败 作品=%d《%s》: %v", workID, work.Title, err)
 		return err
 	}
-	return classicsChatClient().Ask(ctx, cfg, classicsSystemPrompt(work), history, out.Send)
+	log.Printf("classics: 提问开始 作品=%d《%s》 配置=%s 消息数=%d", workID, work.Title, describeAIConfig(cfg), len(history))
+	started := time.Now()
+	err = classicsChatClient().Ask(ctx, cfg, classicsSystemPrompt(work), history, out.Send)
+	if err != nil {
+		log.Printf("classics: 提问失败 作品=%d《%s》 耗时=%s: %v", workID, work.Title, time.Since(started).Round(time.Millisecond), err)
+		return err
+	}
+	log.Printf("classics: 提问完成 作品=%d《%s》 耗时=%s", workID, work.Title, time.Since(started).Round(time.Millisecond))
+	return nil
 }
 
 // ensureAids fills the missing reading aids for a selected work. A failure is
@@ -192,9 +203,11 @@ func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 	}
 	cfg, err := loadClassicsAIConfig()
 	if err != nil {
+		log.Printf("classics: 生成注释读取 AI 配置失败 作品=%d《%s》: %v", w.ID, w.Title, err)
 		return w
 	}
-	if _, err := ai.Normalize(cfg).Active(); err != nil {
+	if err := ai.Normalize(cfg).Validate(); err != nil {
+		log.Printf("classics: AI 配置不可用，跳过生成注释 作品=%d《%s》 配置=%s: %v", w.ID, w.Title, describeAIConfig(cfg), err)
 		return w
 	}
 
@@ -204,6 +217,7 @@ func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 	// Another selection may have filled the row while we waited for the lock.
 	current, err := lib.Get(w.ID)
 	if err != nil {
+		log.Printf("classics: 生成注释读取作品失败 作品=%d: %v", w.ID, err)
 		return w
 	}
 	if !current.NeedsAids() {
@@ -212,31 +226,68 @@ func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	log.Printf("classics: 生成注释开始 作品=%d《%s》 配置=%s 行数=%d", current.ID, current.Title, describeAIConfig(cfg), len(current.Content))
+	started := time.Now()
 	raw, err := classicsChatClient().Complete(ctx, cfg, classics.AidsSystemPrompt, classics.AidsPrompt(current))
 	if err != nil {
-		log.Printf("classics: 生成《%s》注释失败: %v", current.Title, err)
+		log.Printf("classics: 生成注释失败 作品=%d《%s》 耗时=%s: %v", current.ID, current.Title, time.Since(started).Round(time.Millisecond), err)
 		return current
 	}
+	log.Printf("classics: 生成注释收到回复 作品=%d《%s》 耗时=%s 字节=%d", current.ID, current.Title, time.Since(started).Round(time.Millisecond), len(raw))
 	aids, err := classics.ParseAids(raw)
 	if err != nil {
-		log.Printf("classics: 解析《%s》AI 返回失败: %v", current.Title, err)
+		log.Printf("classics: 解析注释失败 作品=%d《%s》 回复=%q: %v", current.ID, current.Title, abbreviate(raw, 240), err)
 		return current
 	}
 	if len(aids.Pinyin) != len(current.Content) {
+		log.Printf("classics: 丢弃拼音 作品=%d《%s》 行数=%d 原文行数=%d", current.ID, current.Title, len(aids.Pinyin), len(current.Content))
 		aids.Pinyin = nil
 	}
 	if len(aids.Translation) != len(current.Content) {
+		log.Printf("classics: 丢弃译文 作品=%d《%s》 行数=%d 原文行数=%d", current.ID, current.Title, len(aids.Translation), len(current.Content))
 		aids.Translation = nil
 	}
 	if len(aids.Pinyin) == 0 && len(aids.Notes) == 0 && len(aids.Translation) == 0 && aids.Appreciation == "" {
+		log.Printf("classics: AI 返回的注释为空，未缓存 作品=%d《%s》", current.ID, current.Title)
 		return current
 	}
 	saved, err := lib.SaveAids(current.ID, aids)
 	if err != nil {
-		log.Printf("classics: 缓存《%s》注释失败: %v", current.Title, err)
+		log.Printf("classics: 缓存注释失败 作品=%d《%s》: %v", current.ID, current.Title, err)
 		return current
 	}
+	log.Printf("classics: 生成注释完成 作品=%d《%s》 拼音=%d 注释=%d 译文=%d 赏析=%t", current.ID, current.Title, len(saved.Pinyin), len(saved.Notes), len(saved.Translation), strings.TrimSpace(saved.Appreciation) != "")
 	return saved
+}
+
+// describeAIConfig summarizes the active AI route for logs without exposing
+// tokens.
+func describeAIConfig(cfg ai.Config) string {
+	if cfg.Engine == ai.EngineLogoscode {
+		command := cfg.Logoscode.Command
+		if command == "" {
+			command = "自动查找"
+		}
+		model := cfg.Logoscode.Model
+		if model == "" {
+			model = "默认"
+		}
+		return fmt.Sprintf("logoscode(command=%s, model=%s)", command, model)
+	}
+	p, err := cfg.Active()
+	if err != nil {
+		return fmt.Sprintf("provider(不可用: %v)", err)
+	}
+	return fmt.Sprintf("provider(name=%s, style=%s, base_url=%s, model=%s)", p.Name, p.Style, p.BaseURL, p.Model)
+}
+
+// abbreviate shortens a response for a log line.
+func abbreviate(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "…"
 }
 
 func lockClassicsAids(id int64) func() {
@@ -251,7 +302,16 @@ func loadClassicsAIConfig() (ai.Config, error) {
 	if err != nil {
 		return ai.Config{}, err
 	}
-	cfg := ai.Config{ActiveIndex: tools.AI.ActiveIndex, Proxy: tools.AI.Proxy}
+	cfg := ai.Config{
+		Engine:      tools.AI.Engine,
+		ActiveIndex: tools.AI.ActiveIndex,
+		Proxy:       tools.AI.Proxy,
+		Logoscode: ai.LogoscodeConfig{
+			Command:   tools.AI.Logoscode.Command,
+			Model:     tools.AI.Logoscode.Model,
+			ExtraArgs: tools.AI.Logoscode.ExtraArgs,
+		},
+	}
 	for _, p := range tools.AI.Providers {
 		cfg.Providers = append(cfg.Providers, ai.Provider{
 			Name:    p.Name,

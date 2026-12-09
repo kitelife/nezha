@@ -8,6 +8,7 @@ import {
   Film,
   KeyRound,
   QrCode,
+  ScrollText,
   Settings as SettingsIcon,
   Share2,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import SecretHash from "./pages/SecretHash";
 import VideoFix from "./pages/VideoFix";
 import ZipEncrypt from "./pages/ZipEncrypt";
 import SettingsPage from "./pages/Settings";
+import LogViewer from "./components/LogViewer";
 import { ToastProvider } from "./components/Toast";
 import { Button } from "./components/arc/button/button";
 import { motionTokens } from "@/lib/motion-tokens";
@@ -52,9 +54,11 @@ const SETTINGS_KEY = "settings";
 
 function App() {
   const [current, setCurrent] = useState(MAIN_TOOLS[0].key);
+  const [returnKey, setReturnKey] = useState(MAIN_TOOLS[0].key);
   const [mounted, setMounted] = useState<string[]>([MAIN_TOOLS[0].key]);
   const [trayOpen, setTrayOpen] = useState(false);
   const [lastMore, setLastMore] = useState(MORE_TOOLS[0].key);
+  const [logsOpen, setLogsOpen] = useState(false);
   const { mode, setMode } = useTheme();
   const scrollRef = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion() ?? false;
@@ -69,6 +73,17 @@ function App() {
       setTrayOpen(false);
     }
   }, []);
+
+  // The gear opens settings and also closes them when they are already shown,
+  // so the button always offers a way back.
+  const openSettings = () => {
+    if (current === SETTINGS_KEY) {
+      selectTool(returnKey);
+      return;
+    }
+    setReturnKey(current);
+    selectTool(SETTINGS_KEY);
+  };
 
   const onPrimary = (key: string) => {
     if (key === "more") {
@@ -98,17 +113,30 @@ function App() {
             <img className="brand-icon" src="/icon.png" alt="" aria-hidden="true" />
             <span className="brand-name">哪吒</span>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="设置"
-            aria-pressed={current === SETTINGS_KEY}
-            className="settings-trigger"
-            data-active={current === SETTINGS_KEY ? "" : undefined}
-            onClick={() => selectTool(SETTINGS_KEY)}
-          >
-            <SettingsIcon size={18} strokeWidth={1.75} />
-          </Button>
+          <div className="header-actions">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="应用日志"
+              aria-pressed={logsOpen}
+              className="header-button"
+              data-active={logsOpen ? "" : undefined}
+              onClick={() => setLogsOpen(true)}
+            >
+              <ScrollText size={18} strokeWidth={1.75} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="设置"
+              aria-pressed={current === SETTINGS_KEY}
+              className="header-button settings-trigger"
+              data-active={current === SETTINGS_KEY ? "" : undefined}
+              onClick={openSettings}
+            >
+              <SettingsIcon size={18} strokeWidth={1.75} />
+            </Button>
+          </div>
         </header>
 
         <div className="app-scroll" ref={scrollRef}>
@@ -124,7 +152,12 @@ function App() {
           {mounted.includes(SETTINGS_KEY) ? (
             <div className="app-page" hidden={current !== SETTINGS_KEY}>
               <div className="page-frame">
-                <SettingsPage themeMode={mode} onThemeModeChange={setMode} />
+                <SettingsPage
+                  active={current === SETTINGS_KEY}
+                  themeMode={mode}
+                  onThemeModeChange={setMode}
+                  onClose={() => selectTool(returnKey)}
+                />
               </div>
             </div>
           ) : null}
@@ -223,6 +256,7 @@ function App() {
           </nav>
         </div>
       </div>
+      <LogViewer open={logsOpen} onOpenChange={setLogsOpen} />
     </ToastProvider>
   );
 }

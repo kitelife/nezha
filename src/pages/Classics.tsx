@@ -29,6 +29,7 @@ interface TagFilter {
 
 const EMPTY_FILTER: TagFilter = { dynasty: "", genre: "" };
 const ALL = "__all";
+const SEARCH_PAGE_SIZE = 50;
 
 interface EditorDraft {
   title: string;
@@ -155,8 +156,12 @@ function suggestedQuestions(work: Work): string[] {
   ];
 }
 
-function aiReady(ai: { providers: { base_url: string; model: string }[]; active_index: number } | undefined): boolean {
-  if (!ai || ai.providers.length === 0) return false;
+function aiReady(
+  ai: { engine?: string; providers: { base_url: string; model: string }[]; active_index: number } | undefined,
+): boolean {
+  if (!ai) return false;
+  if (ai.engine === "logoscode") return true;
+  if (ai.providers.length === 0) return false;
   const provider = ai.providers[ai.active_index];
   return Boolean(provider && provider.base_url.trim() && provider.model.trim());
 }
@@ -182,10 +187,13 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
-  const [query, setQuery] = useState("");
-  const [searchLabel, setSearchLabel] = useState("");
+  const [titleQuery, setTitleQuery] = useState("");
+  const [authorQuery, setAuthorQuery] = useState("");
+  const [searchTerms, setSearchTerms] = useState({ title: "", author: "" });
   const [hits, setHits] = useState<Hit[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -319,7 +327,9 @@ export default function Classics({ active = true }: { active?: boolean }) {
           : await ClassicsApi.update(editor.id ?? 0, draft);
       applyWork(saved);
       setEditor(null);
-      setQuery("");
+      setTitleQuery("");
+      setAuthorQuery("");
+      setHits(null);
       toast.show("success", editor.mode === "create" ? "已新增作品" : "已保存修改");
       void refreshTags();
     } catch (e) {
@@ -428,15 +438,23 @@ export default function Classics({ active = true }: { active?: boolean }) {
     void draw(filter, work?.id ?? 0);
   };
 
+  const searchLabel = [
+    searchTerms.title ? `题目「${searchTerms.title}」` : "",
+    searchTerms.author ? `作者「${searchTerms.author}」` : "",
+  ]
+    .filter(Boolean)
+    .join("、");
+
   const runSearch = async (event?: FormEvent) => {
     event?.preventDefault();
-    const keyword = query.trim();
-    if (!keyword || searching) return;
+    const terms = { title: titleQuery.trim(), author: authorQuery.trim() };
+    if ((!terms.title && !terms.author) || searching) return;
     setSearching(true);
     try {
-      const list = await ClassicsApi.search(keyword);
-      setHits(list);
-      setSearchLabel(keyword);
+      const result = await ClassicsApi.search(terms.title, terms.author, 0, SEARCH_PAGE_SIZE);
+      setHits(result.hits);
+      setHasMore(result.has_more);
+      setSearchTerms(terms);
     } catch (e) {
       toast.show("error", `搜索失败：${errorMessage(e)}`);
     } finally {
@@ -444,11 +462,27 @@ export default function Classics({ active = true }: { active?: boolean }) {
     }
   };
 
+  const loadMore = async () => {
+    if (!hits || !hasMore || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const result = await ClassicsApi.search(searchTerms.title, searchTerms.author, hits.length, SEARCH_PAGE_SIZE);
+      setHits([...hits, ...result.hits]);
+      setHasMore(result.has_more);
+    } catch (e) {
+      toast.show("error", `加载更多失败：${errorMessage(e)}`);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const openHit = (hit: Hit) => {
     stopAsking();
     setSearchOpen(false);
     setHits(null);
-    setQuery("");
+    setHasMore(false);
+    setTitleQuery("");
+    setAuthorQuery("");
     void open(hit.id);
   };
 
@@ -887,25 +921,38 @@ export default function Classics({ active = true }: { active?: boolean }) {
         <DialogContent
           className="classics-search-dialog"
           title="搜索作品"
-          description="按作者或题目搜索，点击结果直接打开该篇。"
+          description="可按题目、作者或两者一起筛选，点击结果直接打开该篇。"
         >
           <div className="classics-search-modal">
             <form className="classics-search" onSubmit={runSearch}>
-              <SearchField
-                label="搜索作者或题目"
-                value={query}
-                onValueChange={setQuery}
-                placeholder="例如：李白、静夜思"
-                autoFocus
-              />
-              <Button variant="secondary" type="submit" loading={searching} disabled={!query.trim()}>
+              <div className="classics-search-fields">
+                <SearchField
+                  label="题目"
+                  value={titleQuery}
+                  onValueChange={setTitleQuery}
+                  placeholder="例如：静夜思"
+                  autoFocus
+                />
+                <SearchField
+                  label="作者"
+                  value={authorQuery}
+                  onValueChange={setAuthorQuery}
+                  placeholder="例如：李白"
+                />
+              </div>
+              <Button
+                variant="secondary"
+                type="submit"
+                loading={searching}
+                disabled={!titleQuery.trim() && !authorQuery.trim()}
+              >
                 搜索
               </Button>
             </form>
 
             {hits ? (
               hits.length === 0 ? (
-                <p className="classics-result-empty">没有找到与「{searchLabel}」匹配的作品</p>
+                <p className="classics-result-empty">没有找到与{searchLabel}匹配的作品</p>
               ) : (
                 <div className="classics-results" role="list" aria-label="搜索结果">
                   {hits.map((hit) => (
@@ -925,10 +972,20 @@ export default function Classics({ active = true }: { active?: boolean }) {
                       <span className="classics-result-excerpt">{hit.excerpt}</span>
                     </button>
                   ))}
+                  {hasMore ? (
+                    <button
+                      type="button"
+                      className="classics-result-more"
+                      onClick={() => void loadMore()}
+                      disabled={loadingMore}
+                    >
+                      {loadingMore ? "加载中…" : "更多…"}
+                    </button>
+                  ) : null}
                 </div>
               )
             ) : (
-              <p className="classics-result-empty">输入关键词后点击搜索，或按回车。</p>
+              <p className="classics-result-empty">填写题目或作者后点击搜索，或按回车。</p>
             )}
           </div>
         </DialogContent>

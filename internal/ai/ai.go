@@ -27,6 +27,14 @@ const (
 	StyleAnthropic = "anthropic"
 )
 
+// Where questions come from.
+const (
+	// EngineProvider sends requests to a configured model service.
+	EngineProvider = "provider"
+	// EngineLogoscode runs the local logoscode CLI instead.
+	EngineLogoscode = "logoscode"
+)
+
 // Provider is one model service the user configured.
 type Provider struct {
 	Name    string `json:"name"`
@@ -36,12 +44,26 @@ type Provider struct {
 	Style   string `json:"style"`
 }
 
-// Config selects the provider a question goes to. Proxy overrides the system
-// and environment proxy when set, such as http://127.0.0.1:7897.
+// LogoscodeConfig configures the local logoscode CLI engine.
+type LogoscodeConfig struct {
+	// Command is the logoscode executable; "" finds it on PATH and in the
+	// usual install locations.
+	Command string `json:"command"`
+	// Model is passed as -m (provider/model); "" lets logoscode choose.
+	Model string `json:"model"`
+	// ExtraArgs are additional flags for `logoscode run`, before the prompt.
+	ExtraArgs string `json:"extra_args"`
+}
+
+// Config selects where a question goes: a configured provider or the local
+// logoscode CLI. Proxy overrides the system and environment proxy when set,
+// such as http://127.0.0.1:7897.
 type Config struct {
-	Providers   []Provider `json:"providers"`
-	ActiveIndex int        `json:"active_index"`
-	Proxy       string     `json:"proxy"`
+	Engine      string          `json:"engine"`
+	Logoscode   LogoscodeConfig `json:"logoscode"`
+	Providers   []Provider      `json:"providers"`
+	ActiveIndex int             `json:"active_index"`
+	Proxy       string          `json:"proxy"`
 }
 
 // Message is one turn of a conversation: "user" or "assistant".
@@ -51,9 +73,17 @@ type Message struct {
 }
 
 // Normalize trims the fields, drops empty provider slots and maps an unknown
-// style to the OpenAI format.
+// style or engine to the OpenAI provider format.
 func Normalize(cfg Config) Config {
-	out := Config{Proxy: strings.TrimSpace(cfg.Proxy)}
+	out := Config{
+		Engine: normalizeEngine(cfg.Engine),
+		Logoscode: LogoscodeConfig{
+			Command:   strings.TrimSpace(cfg.Logoscode.Command),
+			Model:     strings.TrimSpace(cfg.Logoscode.Model),
+			ExtraArgs: strings.TrimSpace(cfg.Logoscode.ExtraArgs),
+		},
+		Proxy: strings.TrimSpace(cfg.Proxy),
+	}
 	for _, p := range cfg.Providers {
 		p.Name = strings.TrimSpace(p.Name)
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
@@ -72,6 +102,13 @@ func Normalize(cfg Config) Config {
 	return out
 }
 
+func normalizeEngine(engine string) string {
+	if strings.EqualFold(strings.TrimSpace(engine), EngineLogoscode) {
+		return EngineLogoscode
+	}
+	return EngineProvider
+}
+
 func normalizeStyle(style, baseURL string) string {
 	switch strings.ToLower(strings.TrimSpace(style)) {
 	case StyleAnthropic:
@@ -83,6 +120,16 @@ func normalizeStyle(style, baseURL string) string {
 		return StyleAnthropic
 	}
 	return StyleOpenAI
+}
+
+// Validate reports whether the config can answer a question: the logoscode
+// engine needs no provider, the provider engine needs a complete active one.
+func (cfg Config) Validate() error {
+	if normalizeEngine(cfg.Engine) == EngineLogoscode {
+		return nil
+	}
+	_, err := cfg.Active()
+	return err
 }
 
 // Active returns the provider the user selected.
@@ -203,6 +250,9 @@ func (c *Client) Ask(ctx context.Context, cfg Config, system string, history []M
 		return err
 	}
 	cfg = Normalize(cfg)
+	if cfg.Engine == EngineLogoscode {
+		return runLogoscode(ctx, cfg.Logoscode, conversationPrompt(system, msgs), send)
+	}
 	p, err := cfg.Active()
 	if err != nil {
 		return err

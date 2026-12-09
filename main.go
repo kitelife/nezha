@@ -8,6 +8,8 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+
+	"github.com/xiayf/nezha/internal/applog"
 )
 
 //go:embed resources/tray.png
@@ -33,7 +35,13 @@ func (System) Version() string {
 	return mygo.App.Version()
 }
 
+// Logs returns the runtime log lines from the last hour, oldest first.
+func (System) Logs() []applog.LogEntry {
+	return applog.Recent()
+}
+
 func main() {
+	applog.Install()
 	app := mygo.App
 	app.SetName("哪吒-小能手")
 	useLegacyDataDir(app)

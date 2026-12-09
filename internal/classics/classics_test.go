@@ -140,11 +140,11 @@ func TestRandomCombinesDynastyAndGenre(t *testing.T) {
 
 func TestGetSplitsContent(t *testing.T) {
 	lib := openFixture(t)
-	works, err := lib.Search("静夜思", 10)
-	if err != nil || len(works) != 1 {
-		t.Fatalf("Search: %v, %d hits", err, len(works))
+	works, err := lib.Search("静夜思", "", 0, 10)
+	if err != nil || len(works.Hits) != 1 {
+		t.Fatalf("Search: %v, %d hits", err, len(works.Hits))
 	}
-	w, err := lib.Get(works[0].ID)
+	w, err := lib.Get(works.Hits[0].ID)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -161,30 +161,82 @@ func TestGetSplitsContent(t *testing.T) {
 
 func TestSearchMatchesAuthorAndTitle(t *testing.T) {
 	lib := openFixture(t)
-	byAuthor, err := lib.Search("李白", 10)
-	if err != nil || len(byAuthor) != 1 || byAuthor[0].Title != "静夜思" {
+	byAuthor, err := lib.Search("", "李白", 0, 10)
+	if err != nil || len(byAuthor.Hits) != 1 || byAuthor.Hits[0].Title != "静夜思" {
 		t.Fatalf("search by author: %v %#v", err, byAuthor)
 	}
-	byTitle, err := lib.Search("春晓", 10)
-	if err != nil || len(byTitle) != 1 || byTitle[0].Author != "孟浩然" {
+	byTitle, err := lib.Search("春晓", "", 0, 10)
+	if err != nil || len(byTitle.Hits) != 1 || byTitle.Hits[0].Author != "孟浩然" {
 		t.Fatalf("search by title: %v %#v", err, byTitle)
 	}
-	if byTitle[0].Excerpt == "" {
+	if byTitle.Hits[0].Excerpt == "" {
 		t.Error("search hit has no excerpt")
 	}
-	none, err := lib.Search("不存在的关键词", 10)
-	if err != nil || len(none) != 0 {
+	none, err := lib.Search("不存在的关键词", "", 0, 10)
+	if err != nil || len(none.Hits) != 0 {
 		t.Fatalf("search miss: %v %#v", err, none)
+	}
+}
+
+func TestSearchCombinesTitleAndAuthor(t *testing.T) {
+	lib := openFixture(t)
+	both, err := lib.Search("静夜", "李白", 0, 10)
+	if err != nil || len(both.Hits) != 1 || both.Hits[0].Title != "静夜思" {
+		t.Fatalf("search title+author: %v %#v", err, both)
+	}
+	// Both terms must match the same work.
+	conflict, err := lib.Search("静夜思", "孟浩然", 0, 10)
+	if err != nil || len(conflict.Hits) != 0 {
+		t.Fatalf("search conflicting title+author: %v %#v", err, conflict)
+	}
+	empty, err := lib.Search("", "", 0, 10)
+	if err != nil || len(empty.Hits) != 0 {
+		t.Fatalf("search with no terms: %v %#v", err, empty)
+	}
+}
+
+func TestSearchPagesThroughResults(t *testing.T) {
+	lib := openFixture(t)
+	empty, err := lib.Search("", "", 0, 10)
+	if err != nil || len(empty.Hits) != 0 || empty.HasMore {
+		t.Fatalf("empty search should not return rows: %v %#v", err, empty)
+	}
+	// Add three more 李白 works so the same author spans two pages.
+	for _, title := range []string{"将进酒", "蜀道难", "早发白帝城"} {
+		if _, err := lib.db.Exec(
+			"INSERT INTO poems (title, dynasty, author, genre, content) VALUES (?, ?, ?, ?, ?)",
+			title, "唐", "李白", "诗", "测试内容。",
+		); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	page1, err := lib.Search("", "李白", 0, 2)
+	if err != nil || len(page1.Hits) != 2 || !page1.HasMore {
+		t.Fatalf("page1: %v %#v", err, page1)
+	}
+	page2, err := lib.Search("", "李白", 2, 2)
+	if err != nil || len(page2.Hits) != 2 || page2.HasMore {
+		t.Fatalf("page2: %v %#v", err, page2)
+	}
+	seen := map[int64]bool{}
+	for _, hit := range append(page1.Hits, page2.Hits...) {
+		if seen[hit.ID] {
+			t.Errorf("hit %d repeated across pages", hit.ID)
+		}
+		seen[hit.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("got %d distinct hits, want 4", len(seen))
 	}
 }
 
 func TestSaveAidsCachesAndKeepsExisting(t *testing.T) {
 	lib := openFixture(t)
-	hits, err := lib.Search("静夜思", 10)
-	if err != nil || len(hits) != 1 {
+	hits, err := lib.Search("静夜思", "", 0, 10)
+	if err != nil || len(hits.Hits) != 1 {
 		t.Fatalf("search: %v", err)
 	}
-	id := hits[0].ID
+	id := hits.Hits[0].ID
 	saved, err := lib.SaveAids(id, Aids{
 		Pinyin:       []string{"chuáng qián míng yuè guāng，yí shì dì shàng shuāng。", "jǔ tóu wàng míng yuè，dī tóu sī gù xiāng。"},
 		Notes:        []string{"疑：好像。"},

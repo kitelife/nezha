@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, FolderOpen, Plus, Trash2 } from "lucide-react";
 
 import { Files, Settings as SettingsApi } from "../mygo";
 import type { AIProviderSettings, COSSettings, SettingsData } from "../mygo";
@@ -15,13 +15,15 @@ import { Select } from "../components/arc/select/select";
 import type { ThemeMode } from "../lib/theme";
 
 interface SettingsPageProps {
+  active: boolean;
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
+  onClose: () => void;
 }
 
 const PASSWORD_MESSAGES = { showPassword: "显示", hidePassword: "隐藏" };
 
-export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsPageProps) {
+export default function SettingsPage({ active, themeMode, onThemeModeChange, onClose }: SettingsPageProps) {
   const toast = useToast();
   const [data, setData] = useState<SettingsData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,6 +48,20 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Escape is the keyboard counterpart of the back button, but only while the
+  // page is in front (it stays mounted when another tool is shown).
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, onClose, saving]);
+
   const update = (patch: Partial<SettingsData>) => {
     setData((prev) => (prev ? { ...prev, ...patch } : prev));
   };
@@ -56,6 +72,12 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
 
   const updateAI = (patch: Partial<SettingsData["ai"]>) => {
     setData((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
+  };
+
+  const updateLogoscode = (patch: Partial<SettingsData["ai"]["logoscode"]>) => {
+    setData((prev) =>
+      prev ? { ...prev, ai: { ...prev.ai, logoscode: { ...prev.ai.logoscode, ...patch } } } : prev,
+    );
   };
 
   const updateProvider = (index: number, patch: Partial<AIProviderSettings>) => {
@@ -113,10 +135,19 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
     }
   };
 
+  const backButton = (
+    <Button variant="ghost" onClick={onClose}>
+      <ArrowLeft size={16} />
+      返回
+    </Button>
+  );
+
   if (loading) {
     return (
       <div className="page">
-        <PageHeader title="设置" hint="配置应用与各工具的默认行为，无需手动编辑配置文件。" />
+        <PageHeader title="设置" hint="配置应用与各工具的默认行为，无需手动编辑配置文件。">
+          {backButton}
+        </PageHeader>
         <EmptyState icon={<Spinner />} title="正在读取设置…" description="稍等片刻，马上就好。" />
       </div>
     );
@@ -125,7 +156,9 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
   if (!data) {
     return (
       <div className="page">
-        <PageHeader title="设置" hint="配置应用与各工具的默认行为，无需手动编辑配置文件。" />
+        <PageHeader title="设置" hint="配置应用与各工具的默认行为，无需手动编辑配置文件。">
+          {backButton}
+        </PageHeader>
         <EmptyState
           icon={<AlertTriangle size={24} strokeWidth={1.5} />}
           title="读取设置失败"
@@ -139,6 +172,7 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
   return (
     <div className="page">
       <PageHeader title="设置" hint="配置应用与各工具的默认行为，无需手动编辑配置文件。">
+        {backButton}
         <Button loading={saving} onClick={save}>
           保存设置
         </Button>
@@ -245,12 +279,45 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
           <div className="settings-head">
             <h2>AI 模型</h2>
             <p>
-              古文赏析的 AI 问答与注释生成使用这里的模型。支持 OpenAI 兼容接口（DeepSeek、Moonshot、Ollama
-              等）与 Anthropic Messages 接口。
+              古文赏析的 AI 问答与注释生成使用这里的模型。可调用模型服务（OpenAI 兼容接口或 Anthropic
+              Messages 接口），也可使用本机安装的 logoscode。
             </p>
           </div>
 
-          {data.ai.providers.length > 0 ? (
+          <SegmentedControl
+            label="运行方式"
+            options={[
+              { value: "provider", label: "模型服务" },
+              { value: "logoscode", label: "本地 logoscode" },
+            ]}
+            value={data.ai.engine === "logoscode" ? "logoscode" : "provider"}
+            onValueChange={(value) => updateAI({ engine: value })}
+          />
+
+          {data.ai.engine === "logoscode" ? (
+            <div className="grid grid-2">
+              <div className="span-2">
+                <Input
+                  label="可执行文件路径（可选）"
+                  value={data.ai.logoscode.command}
+                  onChange={(event) => updateLogoscode({ command: event.currentTarget.value })}
+                  placeholder="留空自动查找 logoscode（PATH / ~/.local/bin）"
+                />
+              </div>
+              <Input
+                label="模型（可选）"
+                value={data.ai.logoscode.model}
+                onChange={(event) => updateLogoscode({ model: event.currentTarget.value })}
+                placeholder="provider/model，留空使用当前模型"
+              />
+              <Input
+                label="额外参数（可选）"
+                value={data.ai.logoscode.extra_args}
+                onChange={(event) => updateLogoscode({ extra_args: event.currentTarget.value })}
+                placeholder="例如 --attach http://localhost:4096"
+              />
+            </div>
+          ) : data.ai.providers.length > 0 ? (
             <>
               <Select
                 label="当前使用"
@@ -320,25 +387,29 @@ export default function SettingsPage({ themeMode, onThemeModeChange }: SettingsP
             </>
           ) : (
             <p className="section-note">
-              还没有配置模型。添加一个服务商并填写接口地址、模型名与密钥，即可在古文赏析中提问。
+              还没有配置模型服务。添加一个服务商并填写接口地址、模型名与密钥，或切换到本地 logoscode。
             </p>
           )}
 
-          <Input
-            label="代理地址（可选）"
-            value={data.ai.proxy}
-            onChange={(event) => updateAI({ proxy: event.currentTarget.value })}
-            placeholder="例如 http://127.0.0.1:7897"
-            description="留空时使用系统代理与 HTTPS_PROXY 环境变量；填写后所有 AI 请求都走该代理，支持 http、https、socks5。"
-          />
+          {data.ai.engine !== "logoscode" ? (
+            <Input
+              label="代理地址（可选）"
+              value={data.ai.proxy}
+              onChange={(event) => updateAI({ proxy: event.currentTarget.value })}
+              placeholder="例如 http://127.0.0.1:7897"
+              description="留空时使用系统代理与 HTTPS_PROXY 环境变量；填写后所有 AI 请求都走该代理，支持 http、https、socks5。"
+            />
+          ) : null}
 
-          <div className="row">
-            <Button variant="secondary" onClick={addProvider}>
-              <Plus size={16} />
-              添加服务商
-            </Button>
-          </div>
-          <p className="section-note">密钥只保存在本机数据目录的 settings.json 中，不会发送到其他地方。</p>
+          {data.ai.engine !== "logoscode" ? (
+            <div className="row">
+              <Button variant="secondary" onClick={addProvider}>
+                <Plus size={16} />
+                添加服务商
+              </Button>
+            </div>
+          ) : null}
+          <p className="section-note">配置只保存在本机数据目录的 settings.json 中，不会发送到其他地方。</p>
         </section>
       </div>
     </div>

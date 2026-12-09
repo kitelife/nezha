@@ -29,9 +29,19 @@ type AIProviderSettings struct {
 	Style   string `json:"style"`
 }
 
-// AISettings selects the model service questions are sent to. Proxy is an
-// optional HTTP proxy for model requests, such as http://127.0.0.1:7897.
+// LogoscodeSettings configures the local logoscode CLI engine.
+type LogoscodeSettings struct {
+	Command   string `json:"command"`
+	Model     string `json:"model"`
+	ExtraArgs string `json:"extra_args"`
+}
+
+// AISettings selects where questions go: a model service or the local
+// logoscode CLI. Proxy is an optional HTTP proxy for model requests, such as
+// http://127.0.0.1:7897.
 type AISettings struct {
+	Engine      string               `json:"engine"`
+	Logoscode   LogoscodeSettings    `json:"logoscode"`
 	Providers   []AIProviderSettings `json:"providers"`
 	ActiveIndex int                  `json:"active_index"`
 	Proxy       string               `json:"proxy"`
@@ -114,7 +124,20 @@ func (Settings) Save(data SettingsData) error {
 // normalizeAISettings trims the provider fields, drops empty slots and keeps
 // the active index in range, so a hand-edited settings file stays usable.
 func normalizeAISettings(cfg AISettings) AISettings {
-	out := AISettings{Providers: []AIProviderSettings{}, Proxy: strings.TrimSpace(cfg.Proxy)}
+	engine := ai.EngineProvider
+	if strings.EqualFold(strings.TrimSpace(cfg.Engine), ai.EngineLogoscode) {
+		engine = ai.EngineLogoscode
+	}
+	out := AISettings{
+		Engine: engine,
+		Logoscode: LogoscodeSettings{
+			Command:   strings.TrimSpace(cfg.Logoscode.Command),
+			Model:     strings.TrimSpace(cfg.Logoscode.Model),
+			ExtraArgs: strings.TrimSpace(cfg.Logoscode.ExtraArgs),
+		},
+		Providers: []AIProviderSettings{},
+		Proxy:     strings.TrimSpace(cfg.Proxy),
+	}
 	for _, p := range cfg.Providers {
 		p.Name = strings.TrimSpace(p.Name)
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
