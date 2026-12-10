@@ -34,6 +34,8 @@ const (
 
 type mrRun struct {
 	task          mr.Task
+	request       mr.Request
+	engine        LogoscodeSettings
 	cancel        context.CancelFunc
 	lastBroadcast time.Time
 	lastPersist   time.Time
@@ -45,6 +47,7 @@ type mrManager struct {
 
 	mu     sync.Mutex
 	runs   map[int64]*mrRun
+	queue  []int64
 	active int64
 }
 
@@ -80,8 +83,8 @@ func getMRManager() (*mrManager, error) {
 	return mrMgr, mrErr
 }
 
-// Start validates the request, records a pending task and begins the review in
-// the background. It returns as soon as the task is stored.
+// Start validates the request, records a pending task and enqueues it. Tasks
+// run one at a time in submission order; Start itself does not wait.
 func (MR) Start(ctx context.Context, request mr.Request) (mr.Task, error) {
 	manager, err := getMRManager()
 	if err != nil {
@@ -99,9 +102,6 @@ func (MR) Start(ctx context.Context, request mr.Request) (mr.Task, error) {
 	if _, err := logoscode.Resolve(engine.Command); err != nil {
 		return mr.Task{}, err
 	}
-	if err := manager.reserve(); err != nil {
-		return mr.Task{}, err
-	}
 
 	now := time.Now().Format(time.RFC3339)
 	task := mr.Task{
@@ -116,26 +116,16 @@ func (MR) Start(ctx context.Context, request mr.Request) (mr.Task, error) {
 	}
 	id, err := manager.store.Create(task)
 	if err != nil {
-		manager.release()
 		return mr.Task{}, err
 	}
 	task.ID = id
 	task.WorktreePath = manager.worktreePath(id)
 	if err := manager.store.Update(task); err != nil {
 		_ = manager.store.Delete(id)
-		manager.release()
 		return mr.Task{}, err
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	run := &mrRun{task: task, cancel: cancel}
-	manager.mu.Lock()
-	manager.active = id
-	manager.runs[id] = run
-	manager.mu.Unlock()
-
-	log.Printf("mr: 任务 #%d 开始 仓库=%s 目标=%s 比对=%s", id, task.RepoPath, task.TargetBranch, task.BaseBranch)
-	go manager.run(runCtx, id, request, engine)
+	manager.enqueue(task, request, engine)
 	return task, nil
 }
 
@@ -157,25 +147,13 @@ func (MR) Get(id int64) (mr.Task, error) {
 	return manager.store.Get(id)
 }
 
-// Cancel stops a running task. Its status becomes canceled once the process
-// exits.
+// Cancel stops a running task, or drops a queued one immediately.
 func (MR) Cancel(id int64) error {
 	manager, err := getMRManager()
 	if err != nil {
 		return err
 	}
-	manager.mu.Lock()
-	run := manager.runs[id]
-	done := run != nil && run.task.Done()
-	manager.mu.Unlock()
-	if run == nil || done {
-		return fmt.Errorf("任务未在运行")
-	}
-	run.cancel()
-	manager.update(id, func(task *mr.Task) {
-		task.Message = "正在取消…"
-	}, updateStage)
-	return nil
+	return manager.cancel(id)
 }
 
 // Delete removes a finished task, its worktree and its files.
@@ -188,7 +166,7 @@ func (MR) Delete(id int64) error {
 	_, running := manager.runs[id]
 	manager.mu.Unlock()
 	if running {
-		return fmt.Errorf("任务正在运行，请先取消")
+		return fmt.Errorf("任务正在排队或运行，请先取消")
 	}
 	task, err := manager.store.Get(id)
 	if err != nil {
@@ -410,8 +388,8 @@ func (m *mrManager) fail(id int64, err error) {
 	}
 }
 
-// finish records the elapsed time, releases the slot and forgets the
-// in-memory run.
+// finish records the elapsed time, forgets the in-memory run and starts the
+// next queued task.
 func (m *mrManager) finish(id int64, started time.Time) {
 	m.update(id, func(task *mr.Task) {
 		task.DurationMS = time.Since(started).Milliseconds()
@@ -419,13 +397,16 @@ func (m *mrManager) finish(id int64, started time.Time) {
 	m.mu.Lock()
 	run := m.runs[id]
 	if run != nil {
-		run.cancel()
+		if run.cancel != nil {
+			run.cancel()
+		}
 		delete(m.runs, id)
 	}
 	if m.active == id {
 		m.active = 0
 	}
 	m.mu.Unlock()
+	m.pump()
 }
 
 // snapshot returns the live task. Unlike Get it includes report text that has
@@ -516,22 +497,97 @@ func (m *mrManager) update(id int64, fn func(*mr.Task), kind updateKind) {
 	}
 }
 
-func (m *mrManager) reserve() error {
+func (m *mrManager) enqueue(task mr.Task, request mr.Request, engine LogoscodeSettings) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.active != 0 {
-		return fmt.Errorf("已有分析任务正在运行，请等待完成或先取消")
+	m.runs[task.ID] = &mrRun{task: task, request: request, engine: engine}
+	m.queue = append(m.queue, task.ID)
+	m.mu.Unlock()
+	log.Printf("mr: 任务 #%d 入队 仓库=%s 目标=%s 比对=%s", task.ID, task.RepoPath, task.TargetBranch, task.BaseBranch)
+	if err := mrProgress.Broadcast(task); err != nil {
+		log.Printf("mr: 广播任务状态失败 任务=%d: %v", task.ID, err)
 	}
-	m.active = -1
+	m.pump()
+}
+
+// pump starts the next queued task when the worker is idle. One review runs
+// at a time, in the order they were submitted.
+func (m *mrManager) pump() {
+	m.mu.Lock()
+	if m.active != 0 {
+		m.mu.Unlock()
+		return
+	}
+	for len(m.queue) > 0 {
+		id := m.queue[0]
+		m.queue = m.queue[1:]
+		run := m.runs[id]
+		if run == nil || run.task.Done() {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		run.cancel = cancel
+		m.active = id
+		request, engine := run.request, run.engine
+		m.mu.Unlock()
+		log.Printf("mr: 任务 #%d 开始 仓库=%s 目标=%s 比对=%s", id, run.task.RepoPath, run.task.TargetBranch, run.task.BaseBranch)
+		go m.run(ctx, id, request, engine)
+		return
+	}
+	m.mu.Unlock()
+}
+
+func (m *mrManager) cancel(id int64) error {
+	m.mu.Lock()
+	run := m.runs[id]
+	if run == nil || run.task.Done() {
+		m.mu.Unlock()
+		return fmt.Errorf("任务未在排队或运行")
+	}
+	active := m.active == id
+	if !active {
+		m.queue = removeID(m.queue, id)
+	}
+	cancel := run.cancel
+	m.mu.Unlock()
+
+	if active {
+		if cancel != nil {
+			cancel()
+		}
+		m.update(id, func(task *mr.Task) {
+			task.Message = "正在取消…"
+		}, updateStage)
+		return nil
+	}
+
+	now := time.Now().Format(time.RFC3339)
+	m.update(id, func(task *mr.Task) {
+		task.Status = mr.StatusCanceled
+		task.Stage = mr.StageDone
+		task.Message = "已取消"
+		task.Error = ""
+		task.FinishedAt = now
+	}, updateFinal)
+	m.mu.Lock()
+	if run := m.runs[id]; run != nil {
+		if run.cancel != nil {
+			run.cancel()
+		}
+		delete(m.runs, id)
+	}
+	m.mu.Unlock()
+	log.Printf("mr: 任务 #%d 已从队列取消", id)
 	return nil
 }
 
-func (m *mrManager) release() {
-	m.mu.Lock()
-	if m.active == -1 {
-		m.active = 0
+func removeID(ids []int64, id int64) []int64 {
+	next := make([]int64, 0, len(ids))
+	for _, item := range ids {
+		if item != id {
+			next = append(next, item)
+		}
 	}
-	m.mu.Unlock()
+	return next
 }
 
 func (m *mrManager) taskDir(id int64) string {

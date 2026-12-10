@@ -112,7 +112,8 @@ func TestReviewPrompt(t *testing.T) {
 	})
 	for _, want := range []string{
 		"资深软件工程师", "feature/x", "master", "a.txt", "P0", "P1", "P2",
-		"安全", "性能", "测试", "需人工确认", "refs/remotes/origin/master",
+		"影响面", "风险等级", "变更本身", "实现方案",
+		"安全", "性能", "测试", "证据", "refs/remotes/origin/master",
 		ReportMarker, "输出协议",
 	} {
 		if !strings.Contains(prompt, want) {

@@ -21,6 +21,7 @@ import { EmptyState } from "../components/arc/empty-state/empty-state";
 import { Progress } from "../components/arc/progress/progress";
 
 const STAGES = [
+  { key: "queued", label: "排队等待" },
   { key: "validating", label: "校验仓库" },
   { key: "checking_remote", label: "确认分支" },
   { key: "preparing_worktree", label: "准备工作区" },
@@ -118,7 +119,9 @@ function TaskDetail({ task }: { task: Task }) {
         {task.report.trim() ? (
           <div className="mr-report" dangerouslySetInnerHTML={{ __html: renderMarkdown(task.report) }} />
         ) : (
-          <p className="muted">{isRunning(task) ? "报告生成中…" : "暂无报告内容"}</p>
+          <p className="muted">
+            {task.status === "pending" ? "排队等待分析…" : isRunning(task) ? "报告生成中…" : "暂无报告内容"}
+          </p>
         )}
       </div>
       {task.log_lines.length > 0 ? (
@@ -206,7 +209,7 @@ function MrAnalysis() {
       setRepoPath("");
       setTargetBranch("");
       setBaseBranch("master");
-      toast.show("success", "已开始分析");
+      toast.show("success", busy ? "已加入队列，将按提交顺序分析" : "已开始分析");
     } catch (e) {
       toast.show("error", `开始分析失败：${errorMessage(e)}`);
     } finally {
@@ -356,13 +359,13 @@ function MrAnalysis() {
           />
         </div>
         <div className="row row-end">
-          <Button size="lg" loading={running} disabled={busy} onClick={start}>
+          <Button size="lg" loading={running} onClick={start}>
             <Play size={16} />
             开始分析
           </Button>
         </div>
-        <p className="section-note">评审使用「设置 · AI 模型」中配置的 logoscode 命令与模型；分析在独立 worktree 中运行，不会改动当前工作区。</p>
-        {busy ? <p className="section-note">已有分析任务正在进行，完成或取消后才能开始新的任务。</p> : null}
+        <p className="section-note">评审使用「设置 · AI 模型」中配置的 logoscode 命令与模型；分析在独立 worktree 中运行，不会改动当前工作区。任务按提交顺序排队，同一时间只分析一个。</p>
+        {busy ? <p className="section-note">已有任务进行中，新提交的任务将排队等待。</p> : null}
       </section>
 
       {selected ? (
@@ -485,11 +488,15 @@ function MrAnalysis() {
                       <FolderOpen size={14} />
                     </Button>
                   ) : null}
-                  {!isRunning(task) ? (
+                  {isRunning(task) ? (
+                    <Button size="sm" variant="ghost" aria-label="取消任务" onClick={() => cancel(task)}>
+                      <Square size={14} />
+                    </Button>
+                  ) : (
                     <Button size="sm" variant="ghost" aria-label="删除任务" onClick={() => remove(task)}>
                       <Trash2 size={14} />
                     </Button>
-                  ) : null}
+                  )}
                 </div>
               </div>
             ))}

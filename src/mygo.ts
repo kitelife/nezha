@@ -333,10 +333,7 @@ export const Classics = {
 
 /** MR runs branch-diff code reviews in the background. */
 export const MR = {
-  /**
-   * Cancel stops a running task. Its status becomes canceled once the process
-   * exits.
-   */
+  /** Cancel stops a running task, or drops a queued one immediately. */
   cancel: bind<[number], void>("MR.Cancel", (id: number) => [id]),
   /** Delete removes a finished task, its worktree and its files. */
   delete: bind<[number], void>("MR.Delete", (id: number) => [id]),
@@ -347,8 +344,8 @@ export const MR = {
   /** OpenWorkspace opens the task's worktree in the system file manager. */
   openWorkspace: bind<[number], void>("MR.OpenWorkspace", (id: number) => [id]),
   /**
-   * Start validates the request, records a pending task and begins the review in
-   * the background. It returns as soon as the task is stored.
+   * Start validates the request, records a pending task and enqueues it. Tasks
+   * run one at a time in submission order; Start itself does not wait.
    */
   start: bind<[Request], Task>("MR.Start", (request: Request) => [request]),
 } as const;
