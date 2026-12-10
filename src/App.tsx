@@ -6,6 +6,7 @@ import {
   Braces,
   Ellipsis,
   Film,
+  GitPullRequest,
   KeyRound,
   QrCode,
   ScrollText,
@@ -15,6 +16,7 @@ import {
 
 import Classics from "./pages/Classics";
 import FileShare from "./pages/FileShare";
+import MrAnalysis from "./pages/MrAnalysis";
 import JsonFormatter from "./pages/JsonFormatter";
 import QrCodeGenerator from "./pages/QrCodeGenerator";
 import SecretHash from "./pages/SecretHash";
@@ -37,6 +39,7 @@ interface Tool {
 
 const MAIN_TOOLS: Tool[] = [
   { key: "classics", label: "古文赏析", icon: <BookOpen size={21} strokeWidth={1.75} />, Component: Classics },
+  { key: "mr", label: "MR 分析", icon: <GitPullRequest size={21} strokeWidth={1.75} />, Component: MrAnalysis },
   { key: "share", label: "文件分享", icon: <Share2 size={21} strokeWidth={1.75} />, Component: FileShare },
   { key: "qr", label: "二维码生成", icon: <QrCode size={21} strokeWidth={1.75} />, Component: QrCodeGenerator },
 ];

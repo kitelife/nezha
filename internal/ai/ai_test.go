@@ -316,7 +316,7 @@ func TestLogoscodePassesExtraArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("logoscode: %v", err)
 	}
-	want := "run --format json --attach http://localhost:4096 -m deepseek/deepseek-chat hi"
+	want := "run --format json --attach http://localhost:4096 -m deepseek/deepseek-chat -- hi"
 	if got.String() != want {
 		t.Fatalf("args = %q, want %q", got.String(), want)
 	}

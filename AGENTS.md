@@ -6,12 +6,14 @@ NeZha (哪吒 / 小能手) is a MyGo desktop app: a Go backend (module `github.c
 
 ```
 main.go               # App lifecycle, windows, tray, menu, service registration
-service_*.go          # Bound services: Video, Files, QrCode, Desktop, Share, Archive, Settings
+service_*.go          # Bound services: Video, Files, QrCode, Desktop, Share, Archive, Settings, Classics, MR
 internal/
   archive/            # 7z and AES-256 ZIP compression
   cos/                # Tencent Cloud COS signing, upload, delete
   execpath/           # Executable lookup with PATH fallbacks
   ffmpeg/             # Repaired-file naming (修复后_<name>)
+  logoscode/          # logoscode CLI runner shared by classics Q&A and MR review
+  mr/                 # MR analysis: git worktree, diff, review prompt, task store
   store/              # SQLite upload history (~/.x-nezha/db/fileshare.db)
 src/                  # Frontend (React + Vite)
   main.tsx            # React entry
@@ -61,10 +63,11 @@ go.mod
 
 ## Architecture Notes
 
-- The shell in `src/App.tsx` uses a floating bottom dock: four primary tabs (`classics`, `share`, `qr`, `more`), with `more` opening a secondary tray (`video`, `zip`, `key`, `json`). Pages stay mounted and are toggled with `hidden`. Settings opens from the title-bar gear.
+- The shell in `src/App.tsx` uses a floating bottom dock: five items (`classics`, `mr`, `share`, `qr`, `more`), with `more` opening a secondary tray (`video`, `zip`, `key`, `json`). Pages stay mounted and are toggled with `hidden`. Settings opens from the title-bar gear.
 - Arc components read semantic tokens from `src/components/arc/foundation.css`. Root `data-theme` (light/dark) and `data-accent` drive the palette; `useTheme` in `src/lib/theme.ts` resolves the system preference.
 - Frontend calls Go through the generated client in `src/mygo.ts` (e.g. `Video.fix(inputs, progress)`); errors reject and can be formatted with `errorMessage` from `src/lib/errors.ts`.
 - Long-running work streams progress through `mygo.Channel[T]`; pages construct one with `new Channel<T>(...)` from `mygo-runtime`.
+- `MR` runs a background review: it resolves the repo remote, verifies the target branch, fetches both branches, creates a detached worktree under `~/.x-nezha/mr/tasks/task-<id>/worktree`, writes `review.diff`, then runs `logoscode run --format json --dangerously-skip-permissions --dir <worktree> -f <diff>` (`internal/mr`). Progress is broadcast with `mygo.NewEvent[mr.Task]("mr:progress")`, and tasks/reports live in `~/.x-nezha/db/mr.db`; tasks interrupted by an app exit are marked failed on startup.
 - File drops arrive via `onFileDrop` from `mygo-runtime`, which supplies absolute paths DOM events lack.
 - `Video.Fix` shells out to `ffmpeg -y -i <input> -c copy <output>` and writes `修复后_<name>` next to the input (`internal/ffmpeg`).
 - `Share` stores history in the existing SQLite database at `~/.x-nezha/db/fileshare.db` and reads COS settings from `~/.x-nezha/fileshare-cos.json`.

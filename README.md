@@ -6,7 +6,7 @@
 
 <p><strong>把开发者每天要重复的小事，收进一个桌面应用。</strong></p>
 
-<p>古文赏析 · 视频修复 · 文件分享 · 压缩加密 · 二维码 · 应用密钥 · JSON 格式化</p>
+<p>古文赏析 · MR 分析 · 视频修复 · 文件分享 · 压缩加密 · 二维码 · 应用密钥 · JSON 格式化</p>
 
 <p>
   <img alt="Go" src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" />
@@ -34,6 +34,7 @@
 | 模块 | 它能做什么 | 依赖 |
 | :--- | :--- | :--- |
 | **古文赏析** | 以 `poetry.db` 古诗词库为数据源，可同时按朝代与体裁标签组合筛选后随机取篇，或按作者、题目搜索；支持新增与编辑作品；原文、拼音、注释、译文与赏析缺失时，用已配置的 AI 模型生成并缓存回数据库 | `poetry.db`；AI 需配置 |
+| **MR 分析** | 选择本地仓库、目标分支与比对分支（默认 `master`），后台确认远程分支、建立独立 git worktree，并调用本地 `logoscode` 对三点 diff 做资深工程师视角的代码评审；实时显示进度与流式报告，任务与报告持久化保存 | `logoscode`；`git` |
 | **视频修复** | 用 `ffmpeg` 无损重封装（remux）损坏或无法播放的视频，结果输出为同目录下的 `修复后_<文件名>`，支持批量与实时进度 | `ffmpeg` |
 | **文件分享** | 拖拽上传文件到腾讯云 COS，自动生成分享链接与二维码，内置本地上传历史，可一键删除云端文件 | 腾讯云 COS |
 | **压缩加密** | 把文件或文件夹打包为 ZIP；检测到 `7z` 时优先使用 7z，支持 AES-256 加密（7z 模式下同时加密文件名） | `7z`（可选） |
@@ -107,6 +108,8 @@ nezha/
 │   ├── archive/             # 7z 与 AES-256 ZIP 压缩加密
 │   ├── cos/                 # 腾讯云 COS 签名、上传、删除
 │   ├── execpath/            # 可执行文件查找（PATH + 常见安装目录 + 环境变量）
+│   ├── logoscode/           # logoscode CLI 事件流封装（AI 问答与 MR 共用）
+│   ├── mr/                  # MR 分析：git worktree、diff、评审 prompt 与任务存储
 │   ├── ffmpeg/              # 修复后文件命名
 │   └── store/               # 基于 SQLite 的上传历史
 ├── src/
@@ -170,6 +173,8 @@ bun run build
 ```text
 ~/.x-nezha/
 ├── db/fileshare.db          # 文件分享上传历史（SQLite）
+├── db/mr.db                 # MR 分析任务与报告（SQLite）
+├── mr/tasks/task-<id>/      # 每次分析的 worktree、review.diff 与 report.md
 ├── fileshare-cos.json       # 腾讯云 COS 配置（含密钥，权限 0600）
 └── settings.json            # ffmpeg / 7z 自定义路径
 ```
@@ -200,6 +205,7 @@ Go 测试集中在纯逻辑与外部集成包（`internal/ffmpeg`、`internal/ex
 | [NEP-3](docs/nep-3.md) | 文件分享（腾讯云 COS） |
 | [NEP-6](docs/nep-6.md) | 压缩加密 |
 | [NEP-7](docs/nep-7.md) | 应用 secret 哈希 |
+| [NEP-8](docs/nep-8.md) | MR 分析（后台代码评审） |
 
 ## 贡献
 

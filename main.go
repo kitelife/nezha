@@ -55,11 +55,17 @@ func main() {
 	mygo.Bind(Archive{})
 	mygo.Bind(Settings{})
 	mygo.Bind(Classics{})
+	mygo.Bind(MR{})
 
 	app.WhenReady(func() {
 		app.SetMenu(buildMenu())
 		openMainWindow()
 		setUpTray()
+		// Open the MR database at startup so tasks interrupted by the last
+		// exit are marked failed before the page reads them.
+		if _, err := getMRManager(); err != nil {
+			log.Printf("初始化 MR 分析失败: %v", err)
+		}
 	})
 
 	// Closing the window hides it instead of quitting; the menu bar icon
