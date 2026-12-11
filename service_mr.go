@@ -42,8 +42,9 @@ type mrRun struct {
 }
 
 type mrManager struct {
-	store *mr.Store
-	dir   string
+	store       *mr.Store
+	dir         string
+	agentConfig string
 
 	mu     sync.Mutex
 	runs   map[int64]*mrRun
@@ -74,10 +75,16 @@ func getMRManager() (*mrManager, error) {
 		} else if count > 0 {
 			log.Printf("mr: 将 %d 个中断任务标记为失败", count)
 		}
+		agentConfig := filepath.Join(dir, "mr", "review-agent.json")
+		if err := mr.WriteReviewAgentConfig(agentConfig); err != nil {
+			mrErr = fmt.Errorf("写入只读评审配置失败: %w", err)
+			return
+		}
 		mrMgr = &mrManager{
-			store: store,
-			dir:   filepath.Join(dir, "mr"),
-			runs:  map[int64]*mrRun{},
+			store:       store,
+			dir:         filepath.Join(dir, "mr"),
+			agentConfig: agentConfig,
+			runs:        map[int64]*mrRun{},
 		}
 	})
 	return mrMgr, mrErr
@@ -277,6 +284,9 @@ func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engin
 		task.WorktreePath = worktree
 	}, updateStage)
 	m.logf(id, "工作区: %s", worktree)
+	if renamed := mr.NeutralizeInstructionFiles(worktree); len(renamed) > 0 {
+		m.logf(id, "项目说明文件按不可信数据处理: %s", strings.Join(renamed, ", "))
+	}
 
 	m.stage(id, mr.StageDiffing, 35, "生成 diff…")
 	diffCtx, cancelDiff := context.WithTimeout(ctx, 5*time.Minute)
@@ -297,24 +307,28 @@ func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engin
 	m.logf(id, "变更 %d 个文件%s", len(diff.Files), truncatedNote(diff.Truncated))
 
 	prompt := mr.ReviewPrompt(mr.ReviewInput{
-		TargetBranch:  request.TargetBranch,
-		BaseBranch:    request.BaseBranch,
-		BaseRef:       baseRef,
-		Stat:          diff.Stat,
-		Files:         diff.Files,
-		PatchAttached: diff.Patch != "",
-		Truncated:     diff.Truncated,
+		TargetBranch:     request.TargetBranch,
+		BaseBranch:       request.BaseBranch,
+		BaseRef:          baseRef,
+		Stat:             diff.Stat,
+		Files:            diff.Files,
+		Commits:          diff.Commits,
+		CommitsTruncated: diff.CommitsTruncated,
+		DiffFile:         filepath.Base(patchPath),
+		PatchAttached:    diff.Patch != "",
+		Truncated:        diff.Truncated,
 	})
 	m.stage(id, mr.StageReviewing, 40, "AI 评审中…")
 	filter := mr.NewReportFilter()
 	err = mr.Review(ctx, mr.ReviewConfig{
-		Command:   engine.Command,
-		Model:     engine.Model,
-		ExtraArgs: engine.ExtraArgs,
-		Worktree:  worktree,
-		Title:     fmt.Sprintf("MR 分析 #%d %s→%s", id, request.TargetBranch, request.BaseBranch),
-		PatchPath: patchPath,
-		Prompt:    prompt,
+		Command:     engine.Command,
+		Model:       engine.Model,
+		ExtraArgs:   engine.ExtraArgs,
+		Worktree:    worktree,
+		Title:       fmt.Sprintf("MR 分析 #%d %s→%s", id, request.TargetBranch, request.BaseBranch),
+		PatchPath:   patchPath,
+		AgentConfig: m.agentConfig,
+		Prompt:      prompt,
 		OnText: func(delta string) error {
 			if err := ctx.Err(); err != nil {
 				return err

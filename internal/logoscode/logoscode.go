@@ -51,6 +51,14 @@ type Options struct {
 	// SkipPermissions passes --dangerously-skip-permissions, required for
 	// headless runs that need tools; without it the CLI waits for approval.
 	SkipPermissions bool
+	// Agent selects a named agent from the CLI config; "" uses the default.
+	Agent string
+	// ConfigPath points the CLI at an extra config file through
+	// OPENCODE_CONFIG. The CLI merges it with the user's global config, so a
+	// caller can define an agent without editing the user's files.
+	ConfigPath string
+	// Pure disables external plugins for the run.
+	Pure bool
 	// Timeout caps the whole run; "" or 0 means five minutes.
 	Timeout time.Duration
 	// OnText receives streamed answer text. Returning an error aborts the run.
@@ -77,11 +85,17 @@ func Run(ctx context.Context, cfg Config, prompt string, opts Options) error {
 		return err
 	}
 	args := []string{"run", "--format", "json"}
+	if opts.Pure {
+		args = append(args, "--pure")
+	}
 	if opts.SkipPermissions {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	// Extra flags go before the prompt, which must stay last.
 	args = append(args, SplitArgs(cfg.ExtraArgs)...)
+	if opts.Agent != "" {
+		args = append(args, "--agent", opts.Agent)
+	}
 	if cfg.Model != "" {
 		args = append(args, "-m", cfg.Model)
 	}
@@ -108,8 +122,12 @@ func Run(ctx context.Context, cfg Config, prompt string, opts Options) error {
 	}
 	// A desktop app can inherit NODE from its launcher. The CLI carries its
 	// own Node runtime and rejects a foreign one, so let it pick the embedded
-	// runtime: the same as running `env -u NODE logoscode ...`.
-	cmd.Env = EnvWithout(os.Environ(), "NODE", "NODE_OPTIONS")
+	// runtime: the same as running `env -u NODE logoscode ...`. Any config the
+	// launcher already pointed at is dropped so an explicit ConfigPath wins.
+	cmd.Env = EnvWithout(os.Environ(), "NODE", "NODE_OPTIONS", "OPENCODE_CONFIG", "LOGOSCODE_CONFIG")
+	if opts.ConfigPath != "" {
+		cmd.Env = append(cmd.Env, "OPENCODE_CONFIG="+opts.ConfigPath)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

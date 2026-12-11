@@ -1,5 +1,5 @@
 // Package mr runs a code review of one branch against another. It resolves
-// the repository, creates an isolated git worktree for the target branch,
+// the repository, creates a dedicated git worktree for the target branch,
 // reviews the diff with the local logoscode CLI and keeps the task, its
 // progress and the report in SQLite.
 package mr

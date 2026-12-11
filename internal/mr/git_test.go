@@ -39,6 +39,35 @@ func TestRequestNormalize(t *testing.T) {
 	}
 }
 
+func TestParseNameStatus(t *testing.T) {
+	files := parseNameStatus("M\ta.go\nA\tb.go\nD\tc.go\nR100\told.go\tnew.go\n")
+	want := []FileChange{
+		{Status: "M", Path: "a.go"},
+		{Status: "A", Path: "b.go"},
+		{Status: "D", Path: "c.go"},
+		{Status: "R100", Path: "old.go -> new.go"},
+	}
+	if len(files) != len(want) {
+		t.Fatalf("files = %+v", files)
+	}
+	for i := range want {
+		if files[i] != want[i] {
+			t.Errorf("files[%d] = %+v, want %+v", i, files[i], want[i])
+		}
+	}
+}
+
+func TestTruncateStatKeepsWholeLines(t *testing.T) {
+	stat := strings.Repeat(" a.txt | 1 +\n", 2000)
+	got := truncateStat(stat)
+	if len(got) <= maxStatBytes || !strings.HasSuffix(got, "变更统计已截断，完整改动请查看 diff 附件或按文件读取]") {
+		t.Fatalf("stat was not truncated cleanly: %q", got)
+	}
+	if short := truncateStat(" a.txt | 1 +"); short != " a.txt | 1 +" {
+		t.Errorf("small stat changed: %q", short)
+	}
+}
+
 func TestTruncatePatchKeepsWholeFiles(t *testing.T) {
 	patch := "diff --git a/a b/a\n+one\n" + strings.Repeat("x", 100) + "\ndiff --git a/b b/b\n+two\n"
 	got, truncated := truncatePatch(patch, 60)
@@ -97,8 +126,11 @@ func TestGitFlow(t *testing.T) {
 	if !strings.Contains(diff.Stat, "a.txt") {
 		t.Errorf("stat = %q", diff.Stat)
 	}
-	if len(diff.Files) != 1 || diff.Files[0] != "a.txt" {
-		t.Errorf("files = %q", diff.Files)
+	if len(diff.Files) != 1 || diff.Files[0].Path != "a.txt" || diff.Files[0].Status != "M" {
+		t.Errorf("files = %+v", diff.Files)
+	}
+	if len(diff.Commits) != 1 || diff.Commits[0] != "feature" {
+		t.Errorf("commits = %q", diff.Commits)
 	}
 	if diff.Truncated {
 		t.Error("small diff was truncated")

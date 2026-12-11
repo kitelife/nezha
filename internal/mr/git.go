@@ -17,7 +17,16 @@ const gitNetworkTimeout = 2 * time.Minute
 
 // MaxPatchBytes is the largest diff passed to the model as an attachment.
 // Larger diffs are summarized and the model reads the files in the worktree.
-const MaxPatchBytes = 2 << 20
+// A multi-megabyte patch is hundreds of thousands of tokens, which crowds out
+// the reasoning the review depends on.
+const MaxPatchBytes = 512 << 10
+
+// maxStatBytes bounds the --stat summary, which grows with the number of files
+// and otherwise has no ceiling.
+const maxStatBytes = 8 << 10
+
+// maxCommitSubjects bounds how many commit titles are carried into the prompt.
+const maxCommitSubjects = 20
 
 // Repo is a resolved repository and the remote branches are read from.
 type Repo struct {
@@ -27,11 +36,13 @@ type Repo struct {
 
 // Diff holds what the review needs to know about the change.
 type Diff struct {
-	BaseRef   string
-	Patch     string
-	Stat      string
-	Files     []string
-	Truncated bool
+	BaseRef          string
+	Patch            string
+	Stat             string
+	Files            []FileChange
+	Commits          []string
+	CommitsTruncated bool
+	Truncated        bool
 }
 
 // ResolveRepo finds the top level of the repository containing dir and picks
@@ -149,11 +160,11 @@ func (r Repo) Diff(ctx context.Context, worktree, baseRef string) (Diff, error) 
 	if err != nil {
 		return Diff{}, fmt.Errorf("生成 diff 失败: %w", err)
 	}
-	stat = strings.TrimSpace(stat)
+	stat = strings.Trim(stat, "\n")
 	if stat == "" {
 		return Diff{}, fmt.Errorf("两个分支之间没有差异")
 	}
-	nameOnly, err := gitOutput(ctx, worktree, "diff", "--name-only", "--no-color", "--no-ext-diff", baseRef+"...HEAD")
+	nameStatus, err := gitOutput(ctx, worktree, "diff", "--name-status", "--find-renames", "--no-color", "--no-ext-diff", baseRef+"...HEAD")
 	if err != nil {
 		return Diff{}, fmt.Errorf("生成变更文件列表失败: %w", err)
 	}
@@ -161,9 +172,65 @@ func (r Repo) Diff(ctx context.Context, worktree, baseRef string) (Diff, error) 
 	if err != nil {
 		return Diff{}, fmt.Errorf("生成 diff 失败: %w", err)
 	}
-	diff := Diff{BaseRef: baseRef, Stat: stat, Files: splitLines(nameOnly)}
+	diff := Diff{
+		BaseRef: baseRef,
+		Stat:    truncateStat(stat),
+		Files:   parseNameStatus(nameStatus),
+	}
+	diff.Commits, diff.CommitsTruncated = commitSubjects(ctx, worktree, baseRef)
 	diff.Patch, diff.Truncated = truncatePatch(patch, MaxPatchBytes)
 	return diff, nil
+}
+
+// commitSubjects returns the non-merge commit titles the target branch added
+// since the common ancestor. They give the model the change intent that a diff
+// alone does not carry. A missing log (shallow clone, unusual base) must not
+// fail the review, so errors are ignored.
+func commitSubjects(ctx context.Context, worktree, baseRef string) ([]string, bool) {
+	out, err := gitOutput(ctx, worktree, "log", "--no-merges", "--format=%s", baseRef+"..HEAD")
+	if err != nil {
+		return nil, false
+	}
+	subjects := splitLines(out)
+	if len(subjects) <= maxCommitSubjects {
+		return subjects, false
+	}
+	return subjects[:maxCommitSubjects], true
+}
+
+// parseNameStatus turns `git diff --name-status` lines into file changes. A
+// rename or copy line carries the old and new path in separate fields.
+func parseNameStatus(out string) []FileChange {
+	var files []FileChange
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		status := strings.TrimSpace(fields[0])
+		path := fields[1]
+		if (strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C")) && len(fields) >= 3 {
+			path = fields[1] + " -> " + fields[2]
+		}
+		files = append(files, FileChange{Status: status, Path: path})
+	}
+	return files
+}
+
+// truncateStat caps the stat summary at a whole line.
+func truncateStat(stat string) string {
+	if len(stat) <= maxStatBytes {
+		return stat
+	}
+	cut := strings.LastIndexByte(stat[:maxStatBytes], '\n')
+	if cut <= 0 {
+		cut = maxStatBytes
+	}
+	return stat[:cut] + "\n[变更统计已截断，完整改动请查看 diff 附件或按文件读取]"
 }
 
 // truncatePatch cuts a patch at a file boundary so the model never sees half

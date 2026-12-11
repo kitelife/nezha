@@ -31,6 +31,15 @@ func TestReportFilterFallsBackToFirstHeading(t *testing.T) {
 	}
 }
 
+func TestReportFilterFallsBackToReportTitle(t *testing.T) {
+	filter := NewReportFilter()
+	report := filter.Write("## 阅读计划\n先读 diff。\n# MR 分析报告\n## 1. 结论\n可合入。")
+	report += filter.Finish()
+	if report != "# MR 分析报告\n## 1. 结论\n可合入。" {
+		t.Fatalf("report = %q", report)
+	}
+}
+
 func TestReportFilterWithoutHeadingKeepsAnswer(t *testing.T) {
 	filter := NewReportFilter()
 	report := filter.Write("没有 Markdown 标题的报告。")
@@ -45,7 +54,25 @@ func TestReportFilterRemovesRepeatedMarker(t *testing.T) {
 	report := filter.Write(ReportMarker + "\n# 报告\n")
 	report += filter.Write("正文\n" + ReportMarker + "\n结尾")
 	report += filter.Finish()
-	if report != "# 报告\n正文\n\n结尾" {
+	if report != "# 报告\n正文\n结尾" {
+		t.Fatalf("report = %q", report)
+	}
+}
+
+func TestReportFilterAcceptsBacktickedMarker(t *testing.T) {
+	filter := NewReportFilter()
+	report := filter.Write("准备输出。\n`" + ReportMarker + "`\n# 报告\n正文")
+	report += filter.Finish()
+	if report != "# 报告\n正文" {
+		t.Fatalf("report = %q", report)
+	}
+}
+
+func TestReportFilterKeepsReportBeforeTrailingMarker(t *testing.T) {
+	filter := NewReportFilter()
+	report := filter.Write("# MR 分析报告\n## 1. 结论\n可合入。\n" + ReportMarker)
+	report += filter.Finish()
+	if report != "# MR 分析报告\n## 1. 结论\n可合入。\n" {
 		t.Fatalf("report = %q", report)
 	}
 }

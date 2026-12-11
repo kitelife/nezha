@@ -14,13 +14,22 @@ const ReportMarker = "<<<MR_REPORT>>>"
 // memory until the run ends.
 const maxPreambleBytes = 128 << 10
 
-var reportHeading = regexp.MustCompile(`(?m)^#{1,6}[ \t]+\S`)
+var (
+	// markerLine matches the marker on its own line. Models sometimes wrap it
+	// in inline code or emphasis despite the prompt, so a short run of
+	// backticks, tildes, asterisks or underscores on either side is accepted
+	// and removed together with the marker.
+	markerLine = regexp.MustCompile(`(?m)^[ \t>]*(?:[` + "`" + `~*_]{1,3}[ \t]*)?` +
+		regexp.QuoteMeta(ReportMarker) + `[ \t]*(?:[` + "`" + `~*_]{1,3})?[ \t]*\r?\n?`)
+	reportTitle   = regexp.MustCompile(`(?m)^#{1,6}[ \t]+MR[ \t]*分析报告[ \t]*$`)
+	reportHeading = regexp.MustCompile(`(?m)^#{1,6}[ \t]+\S`)
+)
 
 // ReportFilter turns a streamed answer into just the final report. The model
 // often narrates what it is about to do ("I'll start by reading the diff...")
 // before it settles down to the report; the marker keeps that out of the page.
-// When a model ignores the marker, the first Markdown heading is used as the
-// start, which also drops such narration.
+// When a model ignores the marker, the fixed report title is preferred over the
+// first Markdown heading, so a "## 阅读计划" preamble does not become the report.
 type ReportFilter struct {
 	pending strings.Builder
 	ready   bool
@@ -38,27 +47,33 @@ func (f *ReportFilter) Write(delta string) string {
 		return ""
 	}
 	if f.ready {
-		return strings.ReplaceAll(delta, ReportMarker, "")
+		return stripMarker(delta)
 	}
 	f.pending.WriteString(delta)
 	text := f.pending.String()
 
-	if index := strings.Index(text, ReportMarker); index >= 0 {
+	if loc := markerLine.FindStringIndex(text); loc != nil {
 		f.ready = true
 		f.pending.Reset()
-		report := text[index+len(ReportMarker):]
-		return strings.ReplaceAll(strings.TrimLeft(report, "\r\n"), ReportMarker, "")
+		before, after := text[:loc[0]], text[loc[1]:]
+		// A repeated marker can end up after an already-written report. Keep
+		// that report instead of discarding everything ahead of the marker.
+		if strings.TrimSpace(after) == "" && hasReportTitle(before) {
+			report, _ := extractReport(before)
+			return stripMarker(report)
+		}
+		return stripMarker(strings.TrimLeft(after, "\r\n"))
 	}
 
 	if len(text) > maxPreambleBytes {
 		f.ready = true
 		f.pending.Reset()
 		if report, ok := extractReport(text); ok {
-			return strings.ReplaceAll(report, ReportMarker, "")
+			return stripMarker(report)
 		}
 		// No heading to anchor on: rather than lose a report, treat all of it
 		// as the answer.
-		return strings.ReplaceAll(text, ReportMarker, "")
+		return stripMarker(text)
 	}
 	return ""
 }
@@ -73,15 +88,29 @@ func (f *ReportFilter) Finish() string {
 	text := f.pending.String()
 	f.pending.Reset()
 	report, _ := extractReport(text)
-	return strings.ReplaceAll(report, ReportMarker, "")
+	return stripMarker(report)
 }
 
-// extractReport starts the report at the first Markdown heading, dropping the
-// narration ahead of it.
+// extractReport prefers the fixed report title over any other heading, then
+// falls back to the first Markdown heading, dropping the narration ahead of it.
 func extractReport(text string) (string, bool) {
 	text = strings.TrimLeft(text, "\r\n \t")
+	if loc := reportTitle.FindStringIndex(text); loc != nil {
+		return strings.TrimLeft(text[loc[0]:], "\r\n"), true
+	}
 	if loc := reportHeading.FindStringIndex(text); loc != nil {
 		return strings.TrimLeft(text[loc[0]:], "\r\n"), true
 	}
 	return text, false
+}
+
+func hasReportTitle(text string) bool {
+	return reportTitle.MatchString(text)
+}
+
+// stripMarker removes every marker line, including the backticks or emphasis a
+// model may have wrapped around it.
+func stripMarker(text string) string {
+	text = markerLine.ReplaceAllString(text, "")
+	return strings.ReplaceAll(text, ReportMarker, "")
 }

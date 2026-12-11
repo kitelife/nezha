@@ -65,6 +65,12 @@ function formatTime(value: string): string {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+function projectName(repoPath: string): string {
+  const trimmed = repoPath.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed || "未知项目";
+}
+
 function upsert(list: Task[], task: Task): Task[] {
   const index = list.findIndex((item) => item.id === task.id);
   if (index < 0) return [task, ...list];
@@ -103,6 +109,9 @@ function TaskDetail({ task }: { task: Task }) {
   return (
     <div className="mr-detail mr-report-full">
       <div className="mr-detail-meta">
+        <span className="mr-project" title={task.repo_path}>
+          {projectName(task.repo_path)}
+        </span>
         <StatusBadge status={task.status} />
         <span className="muted">{formatTime(task.created_at)}</span>
         {task.duration_ms > 0 ? <span className="muted">耗时 {formatDuration(task.duration_ms)}</span> : null}
@@ -279,7 +288,7 @@ function MrAnalysis() {
       <div className="page">
         <PageHeader
           title={`${reportTask.target_branch} → ${reportTask.base_branch}`}
-          hint={`任务 #${reportTask.id} · ${formatTime(reportTask.created_at)} · ${STATUS_LABELS[reportTask.status] ?? reportTask.status}`}
+          hint={`${projectName(reportTask.repo_path)} · 任务 #${reportTask.id} · ${formatTime(reportTask.created_at)} · ${STATUS_LABELS[reportTask.status] ?? reportTask.status}`}
         >
           <div className="row row-wrap">
             <Button variant="ghost" onClick={() => setReportTask(null)}>
@@ -375,7 +384,9 @@ function MrAnalysis() {
               <h2>
                 {selected.target_branch} <span className="muted">→</span> {selected.base_branch}
               </h2>
-              <p className="section-note">任务 #{selected.id} · {formatTime(selected.created_at)}</p>
+              <p className="section-note">
+                <span title={selected.repo_path}>{projectName(selected.repo_path)}</span> · 任务 #{selected.id} · {formatTime(selected.created_at)}
+              </p>
             </div>
             <div className="row row-wrap">
               <StatusBadge status={selected.status} />
@@ -447,7 +458,7 @@ function MrAnalysis() {
 
       <section className="stack">
         <div className="section-head">
-          <h2>历史任务</h2>
+          <h2>任务列表</h2>
           <span className="count">{tasks.length} 项</span>
         </div>
         {tasks.length === 0 ? (
@@ -469,6 +480,9 @@ function MrAnalysis() {
                     {task.target_branch} <span className="muted">→</span> {task.base_branch}
                   </span>
                   <span className="mr-history-meta">
+                    <span className="mr-project" title={task.repo_path}>
+                      {projectName(task.repo_path)}
+                    </span>
                     <StatusBadge status={task.status} />
                     <span className="muted">{formatTime(task.created_at)}</span>
                     {task.duration_ms > 0 ? <span className="muted">{formatDuration(task.duration_ms)}</span> : null}
