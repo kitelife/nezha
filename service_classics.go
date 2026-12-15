@@ -255,9 +255,12 @@ func (Classics) Ask(ctx context.Context, workID int64, history []ai.Message, out
 	return nil
 }
 
-// ensureAids fills the missing reading aids for a selected work. A failure is
-// logged and the work is returned without them; the page still shows the
-// original text and can retry.
+// ensureAids fills the missing reading aids for a selected work through a
+// pipeline of one model request per aid (pinyin, notes, translation,
+// appreciation), issued one after another. Each finished step is cached
+// immediately; a failed step is logged and the pipeline moves on, so the work
+// returned carries whatever the earlier steps produced and the page can retry
+// the rest.
 func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 	if !w.NeedsAids() {
 		return w
@@ -285,39 +288,47 @@ func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 		return current
 	}
 
+	for _, step := range classics.AidsSteps(current) {
+		current = runAidStep(lib, cfg, current, step)
+	}
+	return current
+}
+
+// runAidStep runs one stage of the aids pipeline: it asks the model for a
+// single piece of material and caches it right away, so a failure in a later
+// stage keeps what the earlier ones produced. The unchanged work is returned
+// when the stage fails; the page can retry the missing pieces.
+func runAidStep(lib *classics.Library, cfg ai.Config, w classics.Work, step classics.AidStep) classics.Work {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	log.Printf("classics: 生成注释开始 作品=%d《%s》 配置=%s 行数=%d", current.ID, current.Title, describeAIConfig(cfg), len(current.Content))
+	log.Printf("classics: 生成%s开始 作品=%d《%s》 配置=%s 行数=%d", step.Label, w.ID, w.Title, describeAIConfig(cfg), len(w.Content))
 	started := time.Now()
-	raw, err := classicsChatClient().Complete(ctx, cfg, classics.AidsSystemPrompt, classics.AidsPrompt(current))
+	raw, err := classicsChatClient().Complete(ctx, cfg, step.System, step.Prompt)
 	if err != nil {
-		log.Printf("classics: 生成注释失败 作品=%d《%s》 耗时=%s: %v", current.ID, current.Title, time.Since(started).Round(time.Millisecond), err)
-		return current
+		log.Printf("classics: 生成%s失败 作品=%d《%s》 耗时=%s: %v", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond), err)
+		return w
 	}
-	log.Printf("classics: 生成注释收到回复 作品=%d《%s》 耗时=%s 字节=%d", current.ID, current.Title, time.Since(started).Round(time.Millisecond), len(raw))
-	aids, err := classics.ParseAids(raw)
+	log.Printf("classics: 生成%s收到回复 作品=%d《%s》 耗时=%s 字节=%d", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond), len(raw))
+	aids, err := step.Parse(raw)
 	if err != nil {
-		log.Printf("classics: 解析注释失败 作品=%d《%s》 回复=%q: %v", current.ID, current.Title, abbreviate(raw, 240), err)
-		return current
+		log.Printf("classics: 解析%s失败 作品=%d《%s》 回复=%q: %v", step.Label, w.ID, w.Title, abbreviate(raw, 240), err)
+		return w
 	}
-	if len(aids.Pinyin) != len(current.Content) {
-		log.Printf("classics: 丢弃拼音 作品=%d《%s》 行数=%d 原文行数=%d", current.ID, current.Title, len(aids.Pinyin), len(current.Content))
-		aids.Pinyin = nil
+	if (step.Field == classics.AidPinyin && len(aids.Pinyin) != len(w.Content)) ||
+		(step.Field == classics.AidTranslation && len(aids.Translation) != len(w.Content)) {
+		log.Printf("classics: 丢弃%s 作品=%d《%s》 行数与原文 %d 行不一致", step.Label, w.ID, w.Title, len(w.Content))
+		return w
 	}
-	if len(aids.Translation) != len(current.Content) {
-		log.Printf("classics: 丢弃译文 作品=%d《%s》 行数=%d 原文行数=%d", current.ID, current.Title, len(aids.Translation), len(current.Content))
-		aids.Translation = nil
+	if len(aids.Pinyin) == 0 && len(aids.Notes) == 0 && len(aids.Translation) == 0 && strings.TrimSpace(aids.Appreciation) == "" {
+		log.Printf("classics: AI 返回的%s为空，未缓存 作品=%d《%s》", step.Label, w.ID, w.Title)
+		return w
 	}
-	if len(aids.Pinyin) == 0 && len(aids.Notes) == 0 && len(aids.Translation) == 0 && aids.Appreciation == "" {
-		log.Printf("classics: AI 返回的注释为空，未缓存 作品=%d《%s》", current.ID, current.Title)
-		return current
-	}
-	saved, err := lib.SaveAids(current.ID, aids)
+	saved, err := lib.SaveAids(w.ID, aids)
 	if err != nil {
-		log.Printf("classics: 缓存注释失败 作品=%d《%s》: %v", current.ID, current.Title, err)
-		return current
+		log.Printf("classics: 缓存%s失败 作品=%d《%s》: %v", step.Label, w.ID, w.Title, err)
+		return w
 	}
-	log.Printf("classics: 生成注释完成 作品=%d《%s》 拼音=%d 注释=%d 译文=%d 赏析=%t", current.ID, current.Title, len(saved.Pinyin), len(saved.Notes), len(saved.Translation), strings.TrimSpace(saved.Appreciation) != "")
+	log.Printf("classics: 生成%s完成 作品=%d《%s》 耗时=%s", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond))
 	return saved
 }
 

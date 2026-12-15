@@ -366,26 +366,67 @@ func TestSplitContent(t *testing.T) {
 	}
 }
 
-func TestParseAids(t *testing.T) {
-	raw := "```json\n{\"pinyin\":[\"a\",\"b\"],\"notes\":[\" 疑：好像。 \"],\"translation\":[\"x\",\"y\"],\"appreciation\":\" 好诗。 \"}\n```"
-	aids, err := ParseAids(raw)
+func TestAidsSteps(t *testing.T) {
+	w := Work{Title: "静夜思", Content: []string{"床前明月光，", "疑是地上霜。"}}
+	steps := AidsSteps(w)
+	if len(steps) != 4 {
+		t.Fatalf("AidsSteps(missing all) = %d steps, want 4", len(steps))
+	}
+	wantFields := []string{AidPinyin, AidNotes, AidTranslation, AidAppreciation}
+	for i, step := range steps {
+		if step.Field != wantFields[i] || step.System == "" || step.Prompt == "" || step.Parse == nil {
+			t.Errorf("step %d = %#v", i, step)
+		}
+	}
+	if got := AidsSteps(Work{Content: w.Content, Pinyin: []string{"a", "b"}}); len(got) != 3 {
+		t.Errorf("AidsSteps(pinyin filled) = %d steps, want 3", len(got))
+	}
+	filled := Work{
+		Content:      w.Content,
+		Pinyin:       []string{"a", "b"},
+		Notes:        []string{"疑：好像。"},
+		Translation:  []string{"x", "y"},
+		Appreciation: "好诗。",
+	}
+	if got := AidsSteps(filled); len(got) != 0 {
+		t.Errorf("AidsSteps(filled) = %d steps, want 0", len(got))
+	}
+}
+
+func TestAidStepParse(t *testing.T) {
+	w := Work{Title: "静夜思", Content: []string{"床前明月光，", "疑是地上霜。"}}
+	steps := AidsSteps(w)
+
+	// Code fences and stray prose around the JSON are tolerated.
+	pinyin, err := steps[0].Parse("```json\n{\"pinyin\":[\" a \",\"b\"]}\n```")
 	if err != nil {
-		t.Fatalf("ParseAids: %v", err)
+		t.Fatalf("parse pinyin: %v", err)
 	}
-	if len(aids.Pinyin) != 2 || aids.Notes[0] != "疑：好像。" || aids.Appreciation != "好诗。" {
-		t.Errorf("unexpected aids: %#v", aids)
+	if len(pinyin.Pinyin) != 2 || pinyin.Pinyin[0] != "a" || pinyin.Notes != nil || pinyin.Appreciation != "" {
+		t.Errorf("unexpected pinyin aids: %#v", pinyin)
 	}
-	if _, err := ParseAids("不是 JSON"); err == nil {
-		t.Error("ParseAids(garbage) returned no error")
+
+	notes, err := steps[1].Parse("好的，这是注释：{\"notes\":[\" 疑：好像。 \"]}")
+	if err != nil {
+		t.Fatalf("parse notes: %v", err)
 	}
+	if len(notes.Notes) != 1 || notes.Notes[0] != "疑：好像。" {
+		t.Errorf("unexpected notes aids: %#v", notes)
+	}
+
 	// Some models (e.g. mimo) emit multi-line strings with raw, unescaped
-	// newlines inside JSON string literals; the parser must tolerate them.
-	raw = "{\n  \"pinyin\": [\"a\", \"b\"],\n  \"notes\": [],\n  \"translation\": [\"x\", \"y\"],\n  \"appreciation\": \"第一段\n\n第二段\"\n}"
-	aids, err = ParseAids(raw)
+	// newlines inside JSON string literals; the parsers must tolerate them.
+	appreciation, err := steps[3].Parse("{\n  \"appreciation\": \"第一段\n\n第二段\"\n}")
 	if err != nil {
-		t.Fatalf("ParseAids(raw newlines): %v", err)
+		t.Fatalf("parse appreciation (raw newlines): %v", err)
 	}
-	if aids.Appreciation != "第一段\n\n第二段" {
-		t.Errorf("unexpected appreciation: %q", aids.Appreciation)
+	if appreciation.Appreciation != "第一段\n\n第二段" {
+		t.Errorf("unexpected appreciation: %q", appreciation.Appreciation)
+	}
+
+	for _, step := range steps {
+		if _, err := step.Parse("不是 JSON"); err == nil {
+			t.Errorf("parse %s(garbage) returned no error", step.Field)
+		}
 	}
 }
