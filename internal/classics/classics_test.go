@@ -378,4 +378,14 @@ func TestParseAids(t *testing.T) {
 	if _, err := ParseAids("不是 JSON"); err == nil {
 		t.Error("ParseAids(garbage) returned no error")
 	}
+	// Some models (e.g. mimo) emit multi-line strings with raw, unescaped
+	// newlines inside JSON string literals; the parser must tolerate them.
+	raw = "{\n  \"pinyin\": [\"a\", \"b\"],\n  \"notes\": [],\n  \"translation\": [\"x\", \"y\"],\n  \"appreciation\": \"第一段\n\n第二段\"\n}"
+	aids, err = ParseAids(raw)
+	if err != nil {
+		t.Fatalf("ParseAids(raw newlines): %v", err)
+	}
+	if aids.Appreciation != "第一段\n\n第二段" {
+		t.Errorf("unexpected appreciation: %q", aids.Appreciation)
+	}
 }

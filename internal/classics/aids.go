@@ -62,10 +62,50 @@ func ParseAids(raw string) (Aids, error) {
 		return Aids{}, errors.New("模型返回的内容不是 JSON")
 	}
 	var aids Aids
-	if err := json.Unmarshal([]byte(text[start:end+1]), &aids); err != nil {
+	if err := json.Unmarshal([]byte(escapeRawControls(text[start:end+1])), &aids); err != nil {
 		return Aids{}, fmt.Errorf("解析模型返回的 JSON 失败: %w", err)
 	}
 	return aids.normalize(), nil
+}
+
+// escapeRawControls rewrites raw control characters (newline, carriage
+// return, tab) that appear inside JSON string literals into their escaped
+// forms. Some models emit multi-line strings without escaping them, which
+// encoding/json rejects; control characters between tokens are already valid
+// JSON and are left untouched.
+func escapeRawControls(s string) string {
+	var b strings.Builder
+	inString := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			b.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\\':
+			b.WriteByte(c)
+			if i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+			}
+		case '"':
+			inString = false
+			b.WriteByte(c)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // normalize trims every string and drops blank entries.
