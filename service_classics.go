@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -123,9 +124,10 @@ func (Classics) Get(id int64) (classics.Work, error) {
 }
 
 // GenerateAids fills missing reading aids through the configured AI model and
-// returns the stored row. Called by the page after it has shown the original
-// text, so the aids appear once generation finishes.
-func (Classics) GenerateAids(id int64) (classics.Work, error) {
+// returns the stored row. Each finished pipeline step is sent through
+// progress as soon as it is cached, so the page can show the parts without
+// waiting for the whole pipeline; the return value carries the final state.
+func (Classics) GenerateAids(id int64, progress *mygo.Channel[classics.Work]) (classics.Work, error) {
 	lib, err := classicsLib()
 	if err != nil {
 		return classics.Work{}, err
@@ -134,7 +136,7 @@ func (Classics) GenerateAids(id int64) (classics.Work, error) {
 	if err != nil {
 		return classics.Work{}, err
 	}
-	return ensureAids(lib, w), nil
+	return ensureAids(lib, w, progress), nil
 }
 
 // Search matches the title and author terms, requiring both when they are both
@@ -258,10 +260,11 @@ func (Classics) Ask(ctx context.Context, workID int64, history []ai.Message, out
 // ensureAids fills the missing reading aids for a selected work through a
 // pipeline of one model request per aid (pinyin, notes, translation,
 // appreciation), issued one after another. Each finished step is cached
-// immediately; a failed step is logged and the pipeline moves on, so the work
-// returned carries whatever the earlier steps produced and the page can retry
-// the rest.
-func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
+// immediately and sent through progress, so the caller can show the parts as
+// they arrive; a failed step is logged and the pipeline moves on, so the work
+// returned carries whatever the earlier steps produced and the page can
+// retry the rest.
+func ensureAids(lib *classics.Library, w classics.Work, progress *mygo.Channel[classics.Work]) classics.Work {
 	if !w.NeedsAids() {
 		return w
 	}
@@ -289,16 +292,22 @@ func ensureAids(lib *classics.Library, w classics.Work) classics.Work {
 	}
 
 	for _, step := range classics.AidsSteps(current) {
-		current = runAidStep(lib, cfg, current, step)
+		next, ok := runAidStep(lib, cfg, current, step, progress)
+		if !ok {
+			// The caller went away; keep what is already cached.
+			return current
+		}
+		current = next
 	}
 	return current
 }
 
 // runAidStep runs one stage of the aids pipeline: it asks the model for a
-// single piece of material and caches it right away, so a failure in a later
-// stage keeps what the earlier ones produced. The unchanged work is returned
-// when the stage fails; the page can retry the missing pieces.
-func runAidStep(lib *classics.Library, cfg ai.Config, w classics.Work, step classics.AidStep) classics.Work {
+// single piece of material, caches it right away and sends the updated work
+// through progress, so a failure in a later stage keeps what the earlier ones
+// produced. The unchanged work is returned when the stage fails; the page can
+// retry the missing pieces. ok is false once the caller closed the channel.
+func runAidStep(lib *classics.Library, cfg ai.Config, w classics.Work, step classics.AidStep, progress *mygo.Channel[classics.Work]) (classics.Work, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	log.Printf("classics: 生成%s开始 作品=%d《%s》 配置=%s 行数=%d", step.Label, w.ID, w.Title, describeAIConfig(cfg), len(w.Content))
@@ -306,30 +315,38 @@ func runAidStep(lib *classics.Library, cfg ai.Config, w classics.Work, step clas
 	raw, err := classicsChatClient().Complete(ctx, cfg, step.System, step.Prompt)
 	if err != nil {
 		log.Printf("classics: 生成%s失败 作品=%d《%s》 耗时=%s: %v", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond), err)
-		return w
+		return w, true
 	}
 	log.Printf("classics: 生成%s收到回复 作品=%d《%s》 耗时=%s 字节=%d", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond), len(raw))
 	aids, err := step.Parse(raw)
 	if err != nil {
 		log.Printf("classics: 解析%s失败 作品=%d《%s》 回复=%q: %v", step.Label, w.ID, w.Title, abbreviate(raw, 240), err)
-		return w
+		return w, true
 	}
 	if (step.Field == classics.AidPinyin && len(aids.Pinyin) != len(w.Content)) ||
 		(step.Field == classics.AidTranslation && len(aids.Translation) != len(w.Content)) {
 		log.Printf("classics: 丢弃%s 作品=%d《%s》 行数与原文 %d 行不一致", step.Label, w.ID, w.Title, len(w.Content))
-		return w
+		return w, true
 	}
 	if len(aids.Pinyin) == 0 && len(aids.Notes) == 0 && len(aids.Translation) == 0 && strings.TrimSpace(aids.Appreciation) == "" {
 		log.Printf("classics: AI 返回的%s为空，未缓存 作品=%d《%s》", step.Label, w.ID, w.Title)
-		return w
+		return w, true
 	}
 	saved, err := lib.SaveAids(w.ID, aids)
 	if err != nil {
 		log.Printf("classics: 缓存%s失败 作品=%d《%s》: %v", step.Label, w.ID, w.Title, err)
-		return w
+		return w, true
 	}
 	log.Printf("classics: 生成%s完成 作品=%d《%s》 耗时=%s", step.Label, w.ID, w.Title, time.Since(started).Round(time.Millisecond))
-	return saved
+	if progress != nil {
+		if err := progress.Send(saved); err != nil {
+			if errors.Is(err, mygo.ErrChannelClosed) {
+				return saved, false
+			}
+			log.Printf("classics: 推送%s进度失败 作品=%d《%s》: %v", step.Label, w.ID, w.Title, err)
+		}
+	}
+	return saved, true
 }
 
 // describeAIConfig summarizes the active AI route for logs without exposing

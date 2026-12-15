@@ -377,10 +377,11 @@ export const Classics = {
   export: bind<[string, string, string], string>("Classics.Export", (format: string, fileName: string, data: string) => [format, fileName, data]),
   /**
    * GenerateAids fills missing reading aids through the configured AI model and
-   * returns the stored row. Called by the page after it has shown the original
-   * text, so the aids appear once generation finishes.
+   * returns the stored row. Each finished pipeline step is sent through
+   * progress as soon as it is cached, so the page can show the parts without
+   * waiting for the whole pipeline; the return value carries the final state.
    */
-  generateAids: bind<[number], Work>("Classics.GenerateAids", (id: number) => [id]),
+  generateAids: bind<[number, Channel<Work>], Work>("Classics.GenerateAids", (id: number, progress: Channel<Work>) => [id, progress]),
   /**
    * Get returns one work by id as stored, leaving reading aids to GenerateAids
    * so the page can show the original text first.

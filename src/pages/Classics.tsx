@@ -353,14 +353,22 @@ export default function Classics({ active = true }: { active?: boolean }) {
   };
 
   // generateAids fills pinyin, notes, translation and appreciation with the AI
-  // model after the original text is already on screen. The result is applied
-  // only when the same work is still selected.
+  // model after the original text is already on screen. Each finished part is
+  // applied as it arrives through the progress channel; the final result is
+  // applied only when the same work is still selected.
   const generateAids = async (target: Work) => {
     if (!needsAids(target)) return;
     const token = requestRef.current;
     setGenerating(true);
+    const progress = new Channel<Work>((updated) => {
+      if (token !== requestRef.current) return;
+      setWork((prev) => (prev && prev.id === updated.id ? updated : prev));
+      if (updated.pinyin.length === updated.content.length && updated.pinyin.length > 0) {
+        setShowPinyin(true);
+      }
+    });
     try {
-      const updated = await ClassicsApi.generateAids(target.id);
+      const updated = await ClassicsApi.generateAids(target.id, progress);
       if (token !== requestRef.current) return;
       setWork((prev) => (prev && prev.id === updated.id ? updated : prev));
       if (updated.pinyin.length === updated.content.length && updated.pinyin.length > 0) {
