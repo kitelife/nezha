@@ -127,6 +127,72 @@ export interface SettingsData {
   seven_zip_path: string;
   cos: COSSettings;
   ai: AISettings;
+  speech: SpeechSettings;
+}
+
+/**
+ * SpeechLine is one read-aloud segment — a whole section (content, translation
+ * or appreciation) sent to the engine in a single request — tagged with the
+ * section it came from so the page can highlight the matching block.
+ */
+export interface SpeechLine {
+  text: string;
+  /** content | translation | appreciation */
+  source: string;
+  index: number;
+  /**
+   * PinyinGuide pairs each content line with its pinyin ("原文行：pīn yīn"),
+   * so cloud TTS reads polyphonic characters correctly.
+   */
+  pinyin_guide?: string;
+}
+
+/**
+ * SpeechOptions tune one reading. The engine, voice and model come from the
+ * settings page instead.
+ */
+export interface SpeechOptions {
+  /** playback rate; 1 = normal */
+  speed: number;
+}
+
+/**
+ * SpeechProgress reports what the player is doing. LineIndex and LineCount
+ * count read-aloud segments, one per selected section.
+ */
+export interface SpeechProgress {
+  /** synthesizing | playing | paused | done | stopped | failed */
+  state: string;
+  line_index: number;
+  line_count: number;
+  duration_ms: number;
+  error?: string;
+}
+
+/** SpeechSettings configures the read-aloud voice used by the classics page. */
+export interface SpeechSettings {
+  /** Engine is "system" or "cloud"; "" means system. */
+  engine: string;
+  /** SystemVoice names a system speech voice, such as Tingting. */
+  system_voice: string;
+  /** CloudVoice names a cloud speech voice, such as alloy. */
+  cloud_voice: string;
+  /** Model overrides the cloud speech model; "" uses the provider's model. */
+  model: string;
+}
+
+/** SpeechVoice is one selectable voice. */
+export interface SpeechVoice {
+  name: string;
+  locale: string;
+  label: string;
+}
+
+/** SpeechVoices describes the available engines and voices. */
+export interface SpeechVoices {
+  system: SpeechVoice[];
+  cloud: SpeechVoice[];
+  cloud_available: boolean;
 }
 
 /** Tag is one distinct value of the dynasty or genre column with its poem count. */
@@ -303,6 +369,13 @@ export const Classics = {
    */
   create: bind<[Draft], Work>("Classics.Create", (draft: Draft) => [draft]),
   /**
+   * Export writes an exported poem image or PDF to a user-chosen path. The page
+   * renders the artwork and sends it base64 encoded; format is "png" or "pdf"
+   * and decides the save dialog's filter and the file extension. It returns ""
+   * when the user cancels.
+   */
+  export: bind<[string, string, string], string>("Classics.Export", (format: string, fileName: string, data: string) => [format, fileName, data]),
+  /**
    * GenerateAids fills missing reading aids through the configured AI model and
    * returns the stored row. Called by the page after it has shown the original
    * text, so the aids appear once generation finishes.
@@ -348,6 +421,39 @@ export const MR = {
    * run one at a time in submission order; Start itself does not wait.
    */
   start: bind<[Request], Task>("MR.Start", (request: Request) => [request]),
+} as const;
+
+/**
+ * Speech synthesizes and plays spoken audio. The classics page uses it to
+ * read works aloud; lines are synthesized one by one so the current line can
+ * be highlighted while it plays.
+ */
+export const Speech = {
+  /** Pause pauses the current reading where it is. */
+  pause: bind<[], void>("Speech.Pause", () => []),
+  /** Resume continues a paused reading. */
+  resume: bind<[], void>("Speech.Resume", () => []),
+  /**
+   * SetSpeed changes the playback rate of the current reading, keeping the
+   * pitch.
+   */
+  setSpeed: bind<[number], void>("Speech.SetSpeed", (speed: number) => [speed]),
+  /**
+   * Speak reads lines aloud, reporting progress through out. It blocks until
+   * the reading finishes, is stopped or fails, the way Ask streams until the
+   * answer ends.
+   */
+  speak: bind<[SpeechLine[], SpeechOptions, Channel<SpeechProgress>], void>("Speech.Speak", (lines: SpeechLine[], opts: SpeechOptions, progress: Channel<SpeechProgress>) => [lines, opts, progress]),
+  /** Stop ends the current reading. */
+  stop: bind<[], void>("Speech.Stop", () => []),
+  /**
+   * Voices lists the system engine's Chinese voices and the cloud engine's
+   * voices — MiMo's preset list when the model or provider points at the MiMo
+   * TTS models, OpenAI's otherwise — plus whether the cloud engine is usable
+   * with the current AI settings. cloudModel is the speech model typed into
+   * the settings page, which may not be saved yet.
+   */
+  voices: bind<[string], SpeechVoices>("Speech.Voices", (cloudModel: string) => [cloudModel]),
 } as const;
 
 // ---- Events ----

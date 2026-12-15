@@ -2,6 +2,9 @@ package ai
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -396,5 +399,114 @@ func TestConversationPromptCarriesHistory(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt misses %q: %s", want, got)
 		}
+	}
+}
+
+func TestSpeechUsesEndpointWhenAvailable(t *testing.T) {
+	var speechHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/audio/speech":
+			speechHits++
+			w.Write([]byte("endpoint-audio"))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	p := Provider{BaseURL: server.URL, Token: "t", Model: "m"}
+	data, err := client.Speech(context.Background(), p, "你好", "m", "alloy")
+	if err != nil {
+		t.Fatalf("Speech: %v", err)
+	}
+	if string(data) != "endpoint-audio" {
+		t.Fatalf("data = %q", data)
+	}
+	if speechHits != 1 {
+		t.Fatalf("speech endpoint hit %d times, want 1", speechHits)
+	}
+}
+
+func TestSpeechFallsBackToChatOn404(t *testing.T) {
+	var endpointHits, chatHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/audio/speech":
+			endpointHits++
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"message":"no such endpoint"}}`))
+		case "/v1/chat/completions":
+			chatHits++
+			var body struct {
+				Model    string `json:"model"`
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+				Audio struct {
+					Format string `json:"format"`
+					Voice  string `json:"voice"`
+				} `json:"audio"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			if len(body.Messages) != 1 || body.Messages[0].Role != "assistant" || body.Messages[0].Content != "床前明月光" {
+				t.Errorf("messages = %+v, want one assistant message with the text", body.Messages)
+			}
+			if body.Audio.Format != "wav" || body.Audio.Voice != "冰糖" {
+				t.Errorf("audio = %+v, want wav/冰糖", body.Audio)
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"audio":{"data":%q}}}]}`, base64.StdEncoding.EncodeToString([]byte("chat-audio")))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	p := Provider{BaseURL: server.URL, Token: "t", Model: "mimo-v2.5-tts"}
+
+	for i := 0; i < 2; i++ {
+		data, err := client.Speech(context.Background(), p, "床前明月光", "mimo-v2.5-tts", "冰糖")
+		if err != nil {
+			t.Fatalf("Speech %d: %v", i, err)
+		}
+		if string(data) != "chat-audio" {
+			t.Fatalf("data %d = %q", i, data)
+		}
+	}
+	// The 404 must have been probed once; the second call goes straight to chat.
+	if endpointHits != 1 {
+		t.Fatalf("speech endpoint hit %d times, want 1", endpointHits)
+	}
+	if chatHits != 2 {
+		t.Fatalf("chat endpoint hit %d times, want 2", chatHits)
+	}
+}
+
+func TestSpeechPropagatesOtherErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":{"message":"bad voice"}}`))
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	p := Provider{BaseURL: server.URL, Token: "t", Model: "m"}
+	_, err := client.Speech(context.Background(), p, "你好", "m", "alloy")
+	if err == nil {
+		t.Fatal("400 accepted")
+	}
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusBadRequest {
+		t.Fatalf("err = %v, want 400 StatusError", err)
+	}
+	if !strings.Contains(err.Error(), "bad voice") {
+		t.Errorf("error hides the detail: %v", err)
 	}
 }

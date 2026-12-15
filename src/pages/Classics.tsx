@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Channel } from "mygo-runtime";
-import { BookOpen, Info, Pencil, Plus, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { BookOpen, Download, Info, Pause, Pencil, Play, Plus, RefreshCw, Search, Sparkles, Square, Volume2, X } from "lucide-react";
 
-import { Classics as ClassicsApi, Settings as SettingsApi } from "../mygo";
-import type { Draft, Hit, Tag, Work } from "../mygo";
+import { Classics as ClassicsApi, Settings as SettingsApi, Speech as SpeechApi } from "../mygo";
+import type { Draft, Hit, SpeechLine, SpeechProgress, Tag, Work } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
+import {
+  canvasToPdfDataUrl,
+  classicsExportAvailability,
+  renderClassicsArtwork,
+  type ClassicsExportFormat,
+  type ClassicsExportOptions,
+} from "../lib/classics-export";
 import { useToast } from "../components/Toast";
 import { PageHeader, Spinner } from "../components/ui";
 import { Button } from "../components/arc/button/button";
@@ -14,6 +21,7 @@ import { Textarea } from "../components/arc/textarea/textarea";
 import SegmentedControl from "../components/arc/segmented-control/segmented-control";
 import { Select } from "../components/arc/select/select";
 import { SearchField } from "../components/arc/search-field/search-field";
+import { Switch } from "../components/arc/switch/switch";
 import { Dialog, DialogContent } from "../components/arc/dialog/dialog";
 import { EmptyState } from "../components/arc/empty-state/empty-state";
 
@@ -30,6 +38,88 @@ interface TagFilter {
 const EMPTY_FILTER: TagFilter = { dynasty: "", genre: "" };
 const ALL = "__all";
 const SEARCH_PAGE_SIZE = 50;
+
+const EXPORT_AIDS = [
+  { key: "pinyin", label: "拼音注音", hint: "逐字标注读音" },
+  { key: "notes", label: "注释", hint: "疑难字词的解释" },
+  { key: "translation", label: "译文", hint: "逐句白话翻译" },
+  { key: "appreciation", label: "赏析", hint: "作品的艺术分析" },
+] as const;
+
+type SpeechScopeKey = "content" | "translation" | "appreciation";
+
+const SPEECH_SCOPES: { key: SpeechScopeKey; label: string; hint: string }[] = [
+  { key: "content", label: "原文", hint: "整体朗读标题、作者、朝代与原文" },
+  { key: "translation", label: "译文", hint: "整体朗读白话译文" },
+  { key: "appreciation", label: "赏析", hint: "整体朗读赏析" },
+];
+
+const SPEECH_SPEEDS = [
+  { value: "0.75", label: "0.75x" },
+  { value: "1", label: "1x" },
+  { value: "1.25", label: "1.25x" },
+];
+
+const SPEECH_ACTIVE_STATES = new Set(["synthesizing", "playing", "paused"]);
+
+const SPEECH_PREFS_KEY = "nezha:classics-speech";
+
+interface SpeechPrefs {
+  scope: Record<SpeechScopeKey, boolean>;
+  speed: number;
+}
+
+const DEFAULT_SPEECH_PREFS: SpeechPrefs = {
+  scope: { content: true, translation: false, appreciation: false },
+  speed: 1,
+};
+
+function loadSpeechPrefs(): SpeechPrefs {
+  try {
+    const raw = window.localStorage.getItem(SPEECH_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_SPEECH_PREFS };
+    const saved = JSON.parse(raw) as Partial<SpeechPrefs>;
+    return {
+      ...DEFAULT_SPEECH_PREFS,
+      ...saved,
+      scope: { ...DEFAULT_SPEECH_PREFS.scope, ...(saved.scope ?? {}) },
+    };
+  } catch {
+    return { ...DEFAULT_SPEECH_PREFS };
+  }
+}
+
+// speechSegmentsFor flattens the selected sections into the read-aloud list,
+// one segment per section. The content segment leads with the title, author
+// and dynasty so the reading opens with them; each segment is synthesized in
+// a single request, which reads smoother than line-by-line requests. When the
+// work carries per-line pinyin, the content segment pairs each line with it
+// so cloud TTS reads polyphonic characters correctly.
+function speechSegmentsFor(work: Work, scope: Record<SpeechScopeKey, boolean>): SpeechLine[] {
+  const segments: SpeechLine[] = [];
+  if (scope.content && work.content.length > 0) {
+    const head = [work.title, [work.dynasty, work.author].filter(Boolean).join(" · ")]
+      .filter(Boolean)
+      .join("，");
+    const hasPinyin =
+      work.pinyin.length === work.content.length && work.pinyin.some((p) => p.trim() !== "");
+    segments.push({
+      text: (head ? head + "。\n" : "") + work.content.join("\n"),
+      source: "content",
+      index: 0,
+      pinyin_guide: hasPinyin
+        ? work.content.map((line, i) => `${line}：${work.pinyin[i]}`).join("\n")
+        : "",
+    });
+  }
+  if (scope.translation && work.translation.length > 0) {
+    segments.push({ text: work.translation.join("\n"), source: "translation", index: 0 });
+  }
+  if (scope.appreciation && work.appreciation.trim()) {
+    segments.push({ text: work.appreciation.trim(), source: "appreciation", index: 0 });
+  }
+  return segments;
+}
 
 interface EditorDraft {
   title: string;
@@ -202,6 +292,21 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ClassicsExportFormat>("png");
+  const [exportOptions, setExportOptions] = useState<ClassicsExportOptions>({
+    pinyin: true,
+    notes: true,
+    translation: true,
+    appreciation: true,
+  });
+  const [exportPreview, setExportPreview] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [speechOpen, setSpeechOpen] = useState(false);
+  const [speechPrefs, setSpeechPrefs] = useState<SpeechPrefs>(loadSpeechPrefs);
+  const [speechLines, setSpeechLines] = useState<SpeechLine[]>([]);
+  const [speechProgress, setSpeechProgress] = useState<SpeechProgress | null>(null);
+  const [speechError, setSpeechError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const loadingTimerRef = useRef<number | null>(null);
   const requestRef = useRef(0);
@@ -232,7 +337,16 @@ export default function Classics({ active = true }: { active?: boolean }) {
     setLoading(false);
   };
 
+  // stopSpeech ends any running reading and clears its local state.
+  const stopSpeech = useCallback(() => {
+    setSpeechProgress(null);
+    setSpeechLines([]);
+    setSpeechError("");
+    void SpeechApi.stop();
+  }, []);
+
   const applyWork = (next: Work) => {
+    stopSpeech();
     setWork(next);
     setMessages([]);
     setShowPinyin(next.pinyin.length === next.content.length && next.pinyin.length > 0);
@@ -274,6 +388,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const openCreate = () => {
     stopAsking();
+    stopSpeech();
     setSearchOpen(false);
     setHits(null);
     setEditor({ mode: "create", id: null, draft: { ...EMPTY_DRAFT } });
@@ -282,6 +397,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const openEdit = () => {
     if (!work) return;
     stopAsking();
+    stopSpeech();
     setSearchOpen(false);
     setHits(null);
     setEditor({ mode: "edit", id: work.id, draft: draftFromWork(work) });
@@ -336,6 +452,40 @@ export default function Classics({ active = true }: { active?: boolean }) {
       toast.show("error", `保存失败：${errorMessage(e)}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openExport = () => {
+    if (!work) return;
+    setExportOptions(classicsExportAvailability(work));
+    setExportFormat("png");
+    setExportPreview("");
+    setExportOpen(true);
+  };
+
+  const saveExport = async () => {
+    if (!work || exporting) return;
+    setExporting(true);
+    try {
+      const artwork = renderClassicsArtwork(work, exportOptions, 2);
+      const data =
+        exportFormat === "pdf"
+          ? await canvasToPdfDataUrl(artwork, `《${work.title}》`)
+          : artwork.canvas.toDataURL("image/png");
+      const author = work.author.trim();
+      const target = await ClassicsApi.export(
+        exportFormat,
+        `《${work.title}》${author ? ` ${author}` : ""}`,
+        data,
+      );
+      if (target) {
+        toast.show("success", `已导出到 ${target}`);
+        setExportOpen(false);
+      }
+    } catch (e) {
+      toast.show("error", `导出失败：${errorMessage(e)}`);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -407,6 +557,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
     return () => {
       cancelled = true;
       abortRef.current?.abort();
+      void SpeechApi.stop();
       if (loadingTimerRef.current !== null) window.clearTimeout(loadingTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -417,6 +568,89 @@ export default function Classics({ active = true }: { active?: boolean }) {
     if (active) void checkAI();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
+
+  // Re-render the export artwork whenever the dialog or chosen aids change.
+  useEffect(() => {
+    if (!exportOpen || !work) return;
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const artwork = renderClassicsArtwork(work, exportOptions, 1.25);
+        if (!cancelled) setExportPreview(artwork.canvas.toDataURL("image/png"));
+      } catch (e) {
+        if (!cancelled) toast.show("error", `预览生成失败：${errorMessage(e)}`);
+      }
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportOpen, work, exportOptions]);
+
+  // Persist the speech panel preferences across sessions.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SPEECH_PREFS_KEY, JSON.stringify(speechPrefs));
+    } catch {
+      // A full storage only costs the defaults next time.
+    }
+  }, [speechPrefs]);
+
+  const speechBusy = speechProgress !== null && SPEECH_ACTIVE_STATES.has(speechProgress.state);
+  // One segment covers a whole section, so highlighting is per source.
+  const speakingSource =
+    speechProgress && SPEECH_ACTIVE_STATES.has(speechProgress.state)
+      ? speechLines[speechProgress.line_index]?.source
+      : undefined;
+
+  const startSpeech = async () => {
+    if (!work || speechBusy) return;
+    const segments = speechSegmentsFor(work, speechPrefs.scope);
+    if (segments.length === 0) {
+      toast.show("warning", "请至少选择一个可朗读的内容");
+      return;
+    }
+    setSpeechError("");
+    setSpeechLines(segments);
+    setSpeechProgress({ state: "synthesizing", line_index: 0, line_count: segments.length, duration_ms: 0 });
+    const channel = new Channel<SpeechProgress>((p) => {
+      setSpeechProgress(p);
+      if (p.state === "failed") setSpeechError(p.error ?? "朗读失败");
+    });
+    try {
+      await SpeechApi.speak(segments, { speed: speechPrefs.speed }, channel);
+    } catch (e) {
+      const message = errorMessage(e);
+      setSpeechError(message);
+      setSpeechProgress(null);
+      toast.show("error", `朗读失败：${message}`);
+    }
+  };
+
+  const pauseOrResumeSpeech = () => {
+    if (!speechProgress) return;
+    if (speechProgress.state === "paused") {
+      void SpeechApi.resume();
+    } else {
+      void SpeechApi.pause();
+    }
+  };
+
+  const changeSpeechSpeed = (value: string) => {
+    const speed = Number(value);
+    setSpeechPrefs((prev) => ({ ...prev, speed }));
+    if (speechBusy) void SpeechApi.setSpeed(speed);
+  };
+
+  const closeSpeech = () => {
+    stopSpeech();
+    setSpeechOpen(false);
+  };
+
+  const speechStatusText = speechProgress
+    ? `${speechProgress.state === "paused" ? "已暂停" : "正在朗读"} · 第 ${Math.min(speechProgress.line_index + 1, speechProgress.line_count)} / ${speechProgress.line_count} 段`
+    : "";
 
   const stopAsking = () => {
     abortRef.current?.abort();
@@ -543,6 +777,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const aidsMissing = work ? needsAids(work) : false;
   const hasPinyin = Boolean(work && work.pinyin.length === work.content.length && work.pinyin.length > 0);
+  const exportAvailability = work ? classicsExportAvailability(work) : null;
 
   const dynastyOptions = [
     { value: ALL, label: "全部" },
@@ -727,6 +962,19 @@ export default function Classics({ active = true }: { active?: boolean }) {
                         <Pencil size={15} />
                         编辑
                       </Button>
+                      <Button variant="secondary" size="sm" onClick={openExport} disabled={loading}>
+                        <Download size={15} />
+                        导出
+                      </Button>
+                      <Button
+                        variant={speechOpen ? "primary" : "secondary"}
+                        size="sm"
+                        onClick={() => (speechOpen ? closeSpeech() : setSpeechOpen(true))}
+                        aria-pressed={speechOpen}
+                      >
+                        <Volume2 size={15} />
+                        朗读
+                      </Button>
                       <Button
                         variant={qaOpen ? "primary" : "secondary"}
                         size="sm"
@@ -768,7 +1016,11 @@ export default function Classics({ active = true }: { active?: boolean }) {
                     ) : null}
 
                     <span className="classics-reading-label">原文 · {work.content.length} 行</span>
-                    <div className={`classics-poem${showPinyin && hasPinyin ? " with-pinyin" : ""}`}>
+                    <div
+                      className={`classics-poem${showPinyin && hasPinyin ? " with-pinyin" : ""}${
+                        speakingSource === "content" ? " is-speaking" : ""
+                      }`}
+                    >
                       {work.content.map((line, index) => (
                         <PoemLine
                           key={index}
@@ -780,6 +1032,100 @@ export default function Classics({ active = true }: { active?: boolean }) {
                     </div>
                   </div>
                 </section>
+
+                {speechOpen ? (
+                  <section className="card classics-speech" aria-label="朗读">
+                    <div className="card-head">
+                      <h3>朗读</h3>
+                      <div className="classics-qa-tools">
+                        {speechBusy ? (
+                          <span className="classics-speech-status">{speechStatusText}</span>
+                        ) : null}
+                        <Button variant="secondary" size="sm" aria-label="收起朗读" onClick={closeSpeech}>
+                          <X size={15} />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="classics-speech-controls">
+                      <div className="classics-speech-field">
+                        <span className="classics-export-label">朗读内容</span>
+                        <div className="classics-speech-scopes">
+                          {SPEECH_SCOPES.map(({ key, label, hint }) => {
+                            const available =
+                              (key === "content" && work.content.length > 0) ||
+                              (key === "translation" && work.translation.length > 0) ||
+                              (key === "appreciation" && work.appreciation.trim() !== "");
+                            return (
+                              <span
+                                className={`classics-speech-scope${available ? "" : " is-disabled"}`}
+                                key={key}
+                                title={available ? hint : "本篇暂无可朗读内容"}
+                              >
+                                <Switch
+                                  checked={available && speechPrefs.scope[key]}
+                                  disabled={!available || speechBusy}
+                                  onCheckedChange={(checked) =>
+                                    setSpeechPrefs((prev) => ({
+                                      ...prev,
+                                      scope: { ...prev.scope, [key]: checked },
+                                    }))
+                                  }
+                                  aria-label={`朗读${label}`}
+                                />
+                                <span>{label}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="classics-speech-field">
+                        <span className="classics-export-label">语速</span>
+                        <SegmentedControl
+                          label="语速"
+                          options={SPEECH_SPEEDS}
+                          value={String(speechPrefs.speed)}
+                          onValueChange={changeSpeechSpeed}
+                        />
+                      </div>
+                    </div>
+
+                    {speechError ? (
+                      <div className="classics-hint">
+                        <Info size={16} />
+                        <span>{speechError}</span>
+                      </div>
+                    ) : null}
+
+                    <div className="row classics-speech-actions">
+                      {speechBusy ? (
+                        <>
+                          <Button size="sm" onClick={pauseOrResumeSpeech}>
+                            {speechProgress?.state === "paused" ? <Play size={15} /> : <Pause size={15} />}
+                            {speechProgress?.state === "paused" ? "继续" : "暂停"}
+                          </Button>
+                          <Button variant="secondary" size="sm" onClick={stopSpeech}>
+                            <Square size={15} />
+                            停止
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          onClick={() => void startSpeech()}
+                          disabled={speechSegmentsFor(work, speechPrefs.scope).length === 0}
+                        >
+                          <Volume2 size={15} />
+                          开始朗读
+                        </Button>
+                      )}
+                    </div>
+                    <p className="section-note">
+                      朗读的引擎、语音与语音模型在「设置 · 语音朗读」中配置；合成结果会缓存到本地，重复朗读即时开始。
+                    </p>
+                  </section>
+                ) : null}
 
                 {work.notes.length > 0 ? (
                   <section className="card classics-detail">
@@ -799,7 +1145,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
                     <div className="card-head">
                       <h3>译文</h3>
                     </div>
-                    <div className="classics-prose">
+                    <div className={`classics-prose${speakingSource === "translation" ? " is-speaking" : ""}`}>
                       {work.translation.map((line, index) => (
                         <p key={index}>{line}</p>
                       ))}
@@ -812,7 +1158,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
                     <div className="card-head">
                       <h3>赏析</h3>
                     </div>
-                    <div className="classics-prose">
+                    <div className={`classics-prose${speakingSource === "appreciation" ? " is-speaking" : ""}`}>
                       {work.appreciation.split(/\n{2,}/).map((para, index) => (
                         <p key={index}>{para}</p>
                       ))}
@@ -916,6 +1262,90 @@ export default function Classics({ active = true }: { active?: boolean }) {
           )}
         </>
       )}
+
+      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+        <DialogContent
+          className="classics-export-dialog"
+          title="导出作品"
+          description="原文始终包含；可选附上拼音、注释、译文与赏析，排版成一张适合收藏或分享的作品。"
+        >
+          {work ? (
+            <div className="classics-export">
+              <div className="classics-export-preview">
+                <div className="classics-export-preview-head">
+                  <span>版面预览</span>
+                  <span className="muted">可上下滚动</span>
+                </div>
+                <div className="classics-export-preview-scroll">
+                  {exportPreview ? (
+                    <img alt="导出预览" src={exportPreview} />
+                  ) : (
+                    <div className="classics-export-loading">
+                      <Spinner label="正在排版" />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="classics-export-controls">
+                <div className="classics-export-field">
+                  <span className="classics-export-label">导出格式</span>
+                  <SegmentedControl
+                    label="导出格式"
+                    options={[
+                      { value: "png", label: "图片" },
+                      { value: "pdf", label: "PDF" },
+                    ]}
+                    value={exportFormat}
+                    onValueChange={(value) => setExportFormat(value as ClassicsExportFormat)}
+                  />
+                </div>
+
+                <div className="classics-export-field">
+                  <span className="classics-export-label">附加内容</span>
+                  <p className="classics-export-note">原文始终包含，以下内容可自行取舍。</p>
+                  <div className="classics-export-options">
+                    {EXPORT_AIDS.map(({ key, label, hint }) => {
+                      const available = exportAvailability?.[key] ?? false;
+                      return (
+                        <div
+                          className={`classics-export-option${available ? "" : " is-disabled"}`}
+                          key={key}
+                        >
+                          <span className="classics-export-option-text">
+                            <span className="classics-export-option-name">{label}</span>
+                            <span className="classics-export-option-hint">
+                              {available ? hint : "本篇暂无可导出内容"}
+                            </span>
+                          </span>
+                          <Switch
+                            checked={available && exportOptions[key]}
+                            disabled={!available}
+                            onCheckedChange={(checked) =>
+                              setExportOptions((prev) => ({ ...prev, [key]: checked }))
+                            }
+                            aria-label={`导出${label}`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="row classics-export-actions">
+                  <Button onClick={() => void saveExport()} loading={exporting} disabled={!exportPreview}>
+                    <Download size={16} />
+                    {exportFormat === "pdf" ? "导出 PDF" : "导出图片"}
+                  </Button>
+                  <Button variant="secondary" onClick={() => setExportOpen(false)} disabled={exporting}>
+                    取消
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
         <DialogContent

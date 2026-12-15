@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
@@ -164,6 +165,66 @@ func (Classics) Update(id int64, draft classics.Draft) (classics.Work, error) {
 		return classics.Work{}, err
 	}
 	return lib.Update(id, draft)
+}
+
+// Export writes an exported poem image or PDF to a user-chosen path. The page
+// renders the artwork and sends it base64 encoded; format is "png" or "pdf"
+// and decides the save dialog's filter and the file extension. It returns ""
+// when the user cancels.
+func (Classics) Export(ctx context.Context, format string, fileName string, data string) (string, error) {
+	var (
+		extension  string
+		filterName string
+	)
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "png":
+		extension, filterName = "png", "PNG 图片"
+	case "pdf":
+		extension, filterName = "pdf", "PDF 文档"
+	default:
+		return "", fmt.Errorf("不支持的导出格式: %s", format)
+	}
+
+	if _, encoded, ok := strings.Cut(data, ","); ok {
+		data = encoded
+	}
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return "", fmt.Errorf("Base64 解码失败: %w", err)
+	}
+
+	defaultPath := exportFileName(fileName) + "." + extension
+	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      mygo.CallerWindow(ctx),
+		Title:       "导出古文赏析",
+		DefaultPath: defaultPath,
+		Filters: []mygo.FileFilter{
+			{Name: filterName, Extensions: []string{extension}},
+		},
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	if err := os.WriteFile(target, decoded, 0o644); err != nil {
+		return "", fmt.Errorf("写入文件失败: %w", err)
+	}
+	return target, nil
+}
+
+// exportFileName turns a suggested name into a safe base name, dropping path
+// separators and characters that are invalid on Windows.
+func exportFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 0x20 {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.Trim(strings.TrimSpace(name), ".")
+	if name == "" {
+		return "古文赏析"
+	}
+	return name
 }
 
 // Ask answers a question about one work, streaming the answer through out.

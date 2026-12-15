@@ -1642,6 +1642,206 @@ body {
   }
 }
 
+/* ---- 古文导出 ------------------------------------------------------------ */
+
+/* Wider than the default dialog so the artwork preview sits beside the options. */
+.classics-export-dialog.classics-export-dialog {
+  width: min(calc(100vw - var(--space-8)), 820px);
+}
+
+.classics-export {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px;
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.classics-export-preview {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.classics-export-preview-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
+}
+
+.classics-export-preview-scroll {
+  max-height: min(58vh, 560px);
+  padding: 14px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--surface-muted) 70%, transparent), transparent 55%),
+    var(--surface);
+}
+
+.classics-export-preview-scroll img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  box-shadow: var(--shadow-raised);
+}
+
+.classics-export-loading {
+  display: grid;
+  min-height: 280px;
+  place-items: center;
+  color: var(--text-muted);
+}
+
+.classics-export-controls {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.classics-export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.classics-export-label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.classics-export-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.classics-export-options {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.classics-export-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 12px;
+}
+
+.classics-export-option + .classics-export-option {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.classics-export-option.is-disabled {
+  opacity: 0.55;
+}
+
+.classics-export-option-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.classics-export-option-name {
+  color: var(--foreground);
+  font-size: var(--text-sm);
+}
+
+.classics-export-option-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.classics-export-actions {
+  margin-top: auto;
+}
+
+@media (max-width: 720px) {
+  .classics-export {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .classics-export-preview-scroll {
+    max-height: 40vh;
+  }
+}
+
+/* ---- 古文朗读 ------------------------------------------------------------ */
+
+.classics-speech {
+  gap: var(--space-4);
+}
+
+.classics-speech .card-head {
+  align-items: center;
+}
+
+.classics-speech-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.classics-speech-field {
+  display: flex;
+  min-width: 200px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.classics-speech-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+}
+
+.classics-speech-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.classics-speech-scope.is-disabled {
+  opacity: 0.5;
+}
+
+.classics-speech-status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.classics-speech-actions {
+  align-items: center;
+}
+
+/* The section being spoken stands out in the accent color. */
+.classics-poem.is-speaking .classics-text {
+  color: var(--accent-strong);
+}
+
+.classics-prose.is-speaking p {
+  color: var(--accent-strong);
+}
+
 /* ---- 运行日志 ------------------------------------------------------------ */
 
 /* Wider than the default dialog so long log lines stay readable. */

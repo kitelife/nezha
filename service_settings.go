@@ -13,6 +13,7 @@ import (
 	"github.com/xiayf/nezha/internal/ai"
 	"github.com/xiayf/nezha/internal/cos"
 	"github.com/xiayf/nezha/internal/execpath"
+	"github.com/xiayf/nezha/internal/tts"
 )
 
 const (
@@ -47,11 +48,24 @@ type AISettings struct {
 	Proxy       string               `json:"proxy"`
 }
 
+// SpeechSettings configures the read-aloud voice used by the classics page.
+type SpeechSettings struct {
+	// Engine is "system" or "cloud"; "" means system.
+	Engine string `json:"engine"`
+	// SystemVoice names a system speech voice, such as Tingting.
+	SystemVoice string `json:"system_voice"`
+	// CloudVoice names a cloud speech voice, such as alloy.
+	CloudVoice string `json:"cloud_voice"`
+	// Model overrides the cloud speech model; "" uses the provider's model.
+	Model string `json:"model"`
+}
+
 // ToolSettings is the optional executable paths and model configuration.
 type ToolSettings struct {
-	FFmpegPath   string     `json:"ffmpeg_path"`
-	SevenZipPath string     `json:"seven_zip_path"`
-	AI           AISettings `json:"ai"`
+	FFmpegPath   string         `json:"ffmpeg_path"`
+	SevenZipPath string         `json:"seven_zip_path"`
+	AI           AISettings     `json:"ai"`
+	Speech       SpeechSettings `json:"speech"`
 }
 
 // COSSettings is the editable Tencent Cloud COS configuration.
@@ -65,10 +79,11 @@ type COSSettings struct {
 
 // SettingsData is everything the settings page reads and writes.
 type SettingsData struct {
-	FFmpegPath   string      `json:"ffmpeg_path"`
-	SevenZipPath string      `json:"seven_zip_path"`
-	COS          COSSettings `json:"cos"`
-	AI           AISettings  `json:"ai"`
+	FFmpegPath   string         `json:"ffmpeg_path"`
+	SevenZipPath string         `json:"seven_zip_path"`
+	COS          COSSettings    `json:"cos"`
+	AI           AISettings     `json:"ai"`
+	Speech       SpeechSettings `json:"speech"`
 }
 
 // Settings exposes the app and tool configuration to the page, so users do
@@ -91,6 +106,7 @@ func (Settings) Load() (SettingsData, error) {
 		SevenZipPath: tools.SevenZipPath,
 		COS:          cosConfig,
 		AI:           normalizeAISettings(tools.AI),
+		Speech:       normalizeSpeechSettings(tools.Speech),
 	}, nil
 }
 
@@ -101,6 +117,7 @@ func (Settings) Save(data SettingsData) error {
 		FFmpegPath:   strings.TrimSpace(data.FFmpegPath),
 		SevenZipPath: strings.TrimSpace(data.SevenZipPath),
 		AI:           normalizeAISettings(data.AI),
+		Speech:       normalizeSpeechSettings(data.Speech),
 	}
 	if tools.FFmpegPath != "" && !execpath.IsExecutable(tools.FFmpegPath) {
 		return fmt.Errorf("ffmpeg 路径不可执行: %s", tools.FFmpegPath)
@@ -163,6 +180,21 @@ func normalizeAISettings(cfg AISettings) AISettings {
 		out.ActiveIndex = 0
 	}
 	return out
+}
+
+// normalizeSpeechSettings trims the speech fields and maps an unknown engine
+// to the system engine.
+func normalizeSpeechSettings(cfg SpeechSettings) SpeechSettings {
+	engine := tts.EngineSystem
+	if strings.EqualFold(strings.TrimSpace(cfg.Engine), tts.EngineCloud) {
+		engine = tts.EngineCloud
+	}
+	return SpeechSettings{
+		Engine:      engine,
+		SystemVoice: strings.TrimSpace(cfg.SystemVoice),
+		CloudVoice:  strings.TrimSpace(cfg.CloudVoice),
+		Model:       strings.TrimSpace(cfg.Model),
+	}
 }
 
 // loadToolSettings reads settings.json. A missing file is not an error.

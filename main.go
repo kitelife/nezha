@@ -56,6 +56,7 @@ func main() {
 	mygo.Bind(Settings{})
 	mygo.Bind(Classics{})
 	mygo.Bind(MR{})
+	mygo.Bind(Speech{})
 
 	app.WhenReady(func() {
 		app.SetMenu(buildMenu())

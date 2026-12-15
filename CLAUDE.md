@@ -51,7 +51,7 @@ Backend (Go, package main)
 
 | Dock key | Component | Go service methods |
 |----------|-----------|--------------------|
-| `classics` — 古文赏析 | `Classics.tsx` | `Classics.tags/random/get/search/create/update/generateAids/ask`, `Settings.load` |
+| `classics` — 古文赏析 | `Classics.tsx` | `Classics.tags/random/get/search/create/update/generateAids/ask/export`, `Settings.load` |
 | `share` — 文件分享 | `FileShare.tsx` | `Share.upload/list/delete`, `Files.pickFile` |
 | `qr` — 二维码生成 | `QrCodeGenerator.tsx` | `QrCode.save` (dialog + PNG write), `Desktop.copyImage` |
 | `video` (更多) — 视频修复 | `VideoFix.tsx` | `Video.fix` — `ffmpeg -y -i <in> -c copy <out>`, streams `FixProgress` |

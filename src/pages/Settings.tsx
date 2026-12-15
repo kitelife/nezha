@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowLeft, FolderOpen, Plus, Trash2 } from "lucide-react";
 
-import { Files, Settings as SettingsApi } from "../mygo";
-import type { AIProviderSettings, COSSettings, SettingsData } from "../mygo";
+import { Files, Settings as SettingsApi, Speech as SpeechApi } from "../mygo";
+import type { AIProviderSettings, COSSettings, SettingsData, SpeechVoices } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { useToast } from "../components/Toast";
 import { PageHeader, Spinner } from "../components/ui";
@@ -29,6 +29,7 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [voices, setVoices] = useState<SpeechVoices | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -47,6 +48,23 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The cloud voice list depends on the speech model (MiMo TTS has its own
+  // preset voices), so re-fetch when the model draft changes.
+  const speechModel = data?.speech.model ?? "";
+  useEffect(() => {
+    let cancelled = false;
+    SpeechApi.voices(speechModel)
+      .then((list) => {
+        if (!cancelled) setVoices(list);
+      })
+      .catch(() => {
+        // The section falls back to plain inputs without the lists.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [speechModel]);
 
   // Escape is the keyboard counterpart of the back button, but only while the
   // page is in front (it stays mounted when another tool is shown).
@@ -111,6 +129,10 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
       if (active >= providers.length) active = Math.max(0, providers.length - 1);
       return { ...prev, ai: { ...prev.ai, providers, active_index: active } };
     });
+  };
+
+  const updateSpeech = (patch: Partial<SettingsData["speech"]>) => {
+    setData((prev) => (prev ? { ...prev, speech: { ...prev.speech, ...patch } } : prev));
   };
 
   const chooseBinary = async (target: "ffmpeg_path" | "seven_zip_path") => {
@@ -410,6 +432,75 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
             </div>
           ) : null}
           <p className="section-note">配置只保存在本机数据目录的 settings.json 中，不会发送到其他地方。</p>
+        </section>
+
+        <section className="card">
+          <div className="settings-head">
+            <h2>语音朗读</h2>
+            <p>
+              古文赏析朗读时使用的语音。系统语音离线可用；云端语音通过上方 AI 模型中 openai
+              风格的服务合成，音质更好。
+            </p>
+          </div>
+
+          <SegmentedControl
+            label="引擎"
+            options={[
+              { value: "system", label: "系统语音" },
+              { value: "cloud", label: "云端语音" },
+            ]}
+            value={data.speech.engine === "cloud" ? "cloud" : "system"}
+            onValueChange={(value) => updateSpeech({ engine: value })}
+          />
+
+          {data.speech.engine === "cloud" ? (
+            <div className="grid grid-2">
+              {voices && voices.cloud.length > 0 ? (
+                <Select
+                  label="语音"
+                  options={voices.cloud.map((voice) => ({ value: voice.name, label: voice.label }))}
+                  value={
+                    voices.cloud.some((voice) => voice.name === data.speech.cloud_voice)
+                      ? data.speech.cloud_voice
+                      : voices.cloud[0].name
+                  }
+                  onValueChange={(value) => updateSpeech({ cloud_voice: value })}
+                />
+              ) : (
+                <Input
+                  label="语音"
+                  value={data.speech.cloud_voice}
+                  onChange={(event) => updateSpeech({ cloud_voice: event.currentTarget.value })}
+                  placeholder="例如 alloy"
+                />
+              )}
+              <Input
+                label="语音模型（可选）"
+                value={data.speech.model}
+                onChange={(event) => updateSpeech({ model: event.currentTarget.value })}
+                placeholder="留空使用当前 AI 模型"
+              />
+            </div>
+          ) : voices && voices.system.length > 0 ? (
+            <Select
+              label="语音"
+              options={voices.system.map((voice) => ({ value: voice.name, label: voice.label }))}
+              value={data.speech.system_voice || voices.system[0]?.name || ""}
+              onValueChange={(value) => updateSpeech({ system_voice: value })}
+            />
+          ) : (
+            <Input
+              label="语音"
+              value={data.speech.system_voice}
+              onChange={(event) => updateSpeech({ system_voice: event.currentTarget.value })}
+              placeholder={voices ? "未找到系统中文语音" : "正在读取系统语音列表…"}
+            />
+          )}
+
+          {data.speech.engine === "cloud" && voices && !voices.cloud_available ? (
+            <p className="section-note">当前 AI 模型不是 openai 风格的服务，云端语音暂不可用。</p>
+          ) : null}
+          <p className="section-note">系统语音优先选择 zh_CN 语音；合成结果会缓存在本机数据目录。</p>
         </section>
       </div>
     </div>

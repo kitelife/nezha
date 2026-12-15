@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,6 +154,11 @@ type Client struct {
 
 	mu      sync.Mutex
 	proxied map[string]*http.Client
+
+	// speechChat remembers provider+model pairs whose speech endpoint
+	// answered 404, so later calls go straight to the chat-completions
+	// TTS format instead of probing again.
+	speechChat map[string]bool
 }
 
 // NewClient follows the proxy configured in the environment (HTTPS_PROXY,
@@ -477,6 +483,186 @@ func (c *Client) openai(ctx context.Context, p Provider, system string, msgs []M
 	return batch.Close()
 }
 
+// speechRequest is the body of an OpenAI-compatible /v1/audio/speech call.
+type speechRequest struct {
+	Model          string `json:"model"`
+	Input          string `json:"input"`
+	Voice          string `json:"voice"`
+	ResponseFormat string `json:"response_format"`
+}
+
+// speechURL joins a base URL with the audio speech path, tolerating bases
+// that end in /v1 or the full path.
+func speechURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/audio/speech") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/audio/speech"
+	}
+	return base + "/v1/audio/speech"
+}
+
+// StatusError is an API error reply; Code carries its HTTP status code.
+type StatusError struct {
+	Code   int
+	Status string
+	Detail string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("API 错误 (%s): %s", e.Status, e.Detail)
+}
+
+// Speech synthesizes input into spoken audio through the provider's
+// OpenAI-compatible endpoint and returns the raw audio bytes. Voice selects
+// the timbre; "" lets the provider pick its default. Providers without a
+// /v1/audio/speech endpoint (such as MiMo's TTS models) fall back to the
+// chat-completions audio format on a 404 and remember the working way.
+func (c *Client) Speech(ctx context.Context, p Provider, input, model, voice string) ([]byte, error) {
+	key := p.BaseURL + "\x00" + model
+	if c.speechPrefersChat(key) {
+		return c.speechViaChat(ctx, p, input, model, voice)
+	}
+	data, err := c.speechViaEndpoint(ctx, p, input, model, voice)
+	if err == nil {
+		return data, nil
+	}
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusNotFound {
+		return nil, err
+	}
+	data, err = c.speechViaChat(ctx, p, input, model, voice)
+	if err != nil {
+		return nil, err
+	}
+	c.setSpeechPrefersChat(key)
+	return data, nil
+}
+
+func (c *Client) speechPrefersChat(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.speechChat[key]
+}
+
+func (c *Client) setSpeechPrefersChat(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.speechChat == nil {
+		c.speechChat = map[string]bool{}
+	}
+	c.speechChat[key] = true
+}
+
+// speechViaEndpoint posts to the OpenAI /v1/audio/speech endpoint.
+func (c *Client) speechViaEndpoint(ctx context.Context, p Provider, input, model, voice string) ([]byte, error) {
+	body, err := json.Marshal(speechRequest{
+		Model:          model,
+		Input:          input,
+		Voice:          voice,
+		ResponseFormat: "wav",
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, speechURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取语音失败: %w", err)
+	}
+	return data, nil
+}
+
+// speechChatMessage is one message of a chat-completions TTS request.
+type speechChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// speechChatAudio selects the output format and voice of a chat-completions
+// TTS request.
+type speechChatAudio struct {
+	Format string `json:"format"`
+	Voice  string `json:"voice,omitempty"`
+}
+
+type speechChatRequest struct {
+	Model    string              `json:"model"`
+	Messages []speechChatMessage `json:"messages"`
+	Audio    speechChatAudio     `json:"audio"`
+}
+
+// speechViaChat synthesizes through a chat-completions endpoint that takes
+// the text in an assistant message and returns base64 audio, as the MiMo
+// TTS models do. The text may open with "(风格)" tags, which the model does
+// not read aloud.
+func (c *Client) speechViaChat(ctx context.Context, p Provider, input, model, voice string) ([]byte, error) {
+	body, err := json.Marshal(speechChatRequest{
+		Model:    model,
+		Messages: []speechChatMessage{{Role: "assistant", Content: input}},
+		Audio:    speechChatAudio{Format: "wav", Voice: voice},
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openaiChatURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取语音失败: %w", err)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Audio *struct {
+					Data string `json:"data"`
+				} `json:"audio"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("解析语音响应失败: %w", err)
+	}
+	if len(out.Choices) == 0 || out.Choices[0].Message.Audio == nil || strings.TrimSpace(out.Choices[0].Message.Audio.Data) == "" {
+		return nil, fmt.Errorf("模型未返回语音数据: %s", strings.TrimSpace(string(data)))
+	}
+	payload := out.Choices[0].Message.Audio.Data
+	if prefix, encoded, ok := strings.Cut(payload, ","); ok && strings.HasPrefix(prefix, "data:") {
+		payload = encoded
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("语音 Base64 解码失败: %w", err)
+	}
+	return decoded, nil
+}
+
 // do posts the request and turns a non-200 reply into a readable error.
 func (c *Client) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.http.Do(req)
@@ -491,15 +677,16 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	detail := strings.TrimSpace(string(msg))
 	var e struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(msg, &e) == nil && e.Error.Message != "" {
-		return nil, fmt.Errorf("API 错误 (%s): %s", resp.Status, e.Error.Message)
+		detail = e.Error.Message
 	}
-	return nil, fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
+	return nil, &StatusError{Code: resp.StatusCode, Status: resp.Status, Detail: detail}
 }
 
 // forEachSSE reads a server-sent event stream and calls handle for each data
