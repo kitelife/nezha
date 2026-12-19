@@ -169,7 +169,10 @@ export interface SpeechProgress {
   error?: string;
 }
 
-/** SpeechSettings configures the read-aloud voice used by the classics page. */
+/**
+ * SpeechSettings configures the read-aloud voice and speech recognition used
+ * by the classics page.
+ */
 export interface SpeechSettings {
   /** Engine is "system" or "cloud"; "" means system. */
   engine: string;
@@ -179,6 +182,25 @@ export interface SpeechSettings {
   cloud_voice: string;
   /** Model overrides the cloud speech model; "" uses the provider's model. */
   model: string;
+  /** RecognizeModel overrides the cloud speech-to-text model; "" uses whisper-1. */
+  recognize_model: string;
+  /** WhisperCommand names the local whisper CLI; "" finds it on PATH. */
+  whisper_command: string;
+  /**
+   * WhisperModel is a whisper.cpp ggml model file, or a model name for
+   * OpenAI's whisper CLI; "" lets the CLI pick its default.
+   */
+  whisper_model: string;
+}
+
+/**
+ * SpeechTranscript is the text recognized from recorded speech and the engine
+ * that produced it.
+ */
+export interface SpeechTranscript {
+  text: string;
+  /** cloud | local */
+  engine: string;
 }
 
 /** SpeechVoice is one selectable voice. */
@@ -394,11 +416,14 @@ export const Classics = {
    */
   random: bind<[string, string, number], Work>("Classics.Random", (dynasty: string, genre: string, excludeID: number) => [dynasty, genre, excludeID]),
   /**
-   * Search matches the title and author terms, requiring both when they are both
-   * given. Empty terms are ignored. Results are paged: offset skips earlier hits
-   * and limit caps the page size, defaulting to classics.SearchLimit.
+   * Search matches the title, author and content terms, requiring every given
+   * term to match the same work. Title and author are substring matches; content
+   * ignores whitespace and punctuation, so a remembered line finds the work even
+   * when typed without punctuation. Empty terms are ignored. Results are paged:
+   * offset skips earlier hits and limit caps the page size, defaulting to
+   * classics.SearchLimit.
    */
-  search: bind<[string, string, number, number], SearchResult>("Classics.Search", (title: string, author: string, offset: number, limit: number) => [title, author, offset, limit]),
+  search: bind<[string, string, string, number, number], SearchResult>("Classics.Search", (title: string, author: string, content: string, offset: number, limit: number) => [title, author, content, offset, limit]),
   /** Tags lists the dynasty and genre values used as browsing labels. */
   tags: bind<[], Tag[]>("Classics.Tags", () => []),
   /** Update saves edits to an existing work and returns the stored row. */
@@ -427,11 +452,20 @@ export const MR = {
 /**
  * Speech synthesizes and plays spoken audio. The classics page uses it to
  * read works aloud; lines are synthesized one by one so the current line can
- * be highlighted while it plays.
+ * be highlighted while it plays. It also recognizes recorded speech for the
+ * classics voice search.
  */
 export const Speech = {
   /** Pause pauses the current reading where it is. */
   pause: bind<[], void>("Speech.Pause", () => []),
+  /**
+   * Recognize turns recorded speech into text for the classics voice search.
+   * The cloud engine uses the configured AI provider's OpenAI-compatible
+   * transcription endpoint; the local whisper CLI stands in when the cloud is
+   * unavailable or fails. audio is base64 encoded (a data: URL prefix is
+   * allowed) and language is an optional hint, "zh" when empty.
+   */
+  recognize: bind<[string, string], SpeechTranscript>("Speech.Recognize", (audio: string, language: string) => [audio, language]),
   /** Resume continues a paused reading. */
   resume: bind<[], void>("Speech.Resume", () => []),
   /**

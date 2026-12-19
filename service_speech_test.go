@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,5 +144,19 @@ func TestParsePolyphoneReadings(t *testing.T) {
 	}
 	if got := parsePolyphoneReadings("朝 bogus"); len(got) != 0 {
 		t.Fatalf("unknown readings survived: %v", got)
+	}
+}
+
+func TestRecognizeRejectsBadAudio(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (Speech{}).Recognize(ctx, "not-base64!!", "zh"); err == nil {
+		t.Error("invalid base64 accepted")
+	}
+	if _, err := (Speech{}).Recognize(ctx, "", "zh"); err == nil {
+		t.Error("empty audio accepted")
+	}
+	huge := strings.Repeat("A", 12<<20)
+	if _, err := (Speech{}).Recognize(ctx, huge, "zh"); err == nil || !strings.Contains(err.Error(), "录音过大") {
+		t.Errorf("oversize audio accepted: %v", err)
 	}
 }

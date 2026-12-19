@@ -14,4 +14,11 @@ export default defineConfig({
   // The icon is build-time input and tray.png is embedded in Go; the SVGs
   // are design sources. None of them need to ship inside the app bundle.
   resourcesExclude: ["icon.png", "*.svg"],
+  // Voice search records the microphone from the page, which macOS only lets
+  // an app do when its Info.plist explains why.
+  macos: {
+    infoPlist: {
+      NSMicrophoneUsageDescription: "古文赏析语音搜索时录制你的语音并识别为文字。",
+    },
+  },
 });

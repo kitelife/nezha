@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -14,12 +15,14 @@ import (
 	"github.com/egoist/mygo/audio"
 
 	"github.com/xiayf/nezha/internal/ai"
+	"github.com/xiayf/nezha/internal/asr"
 	"github.com/xiayf/nezha/internal/tts"
 )
 
 // Speech synthesizes and plays spoken audio. The classics page uses it to
 // read works aloud; lines are synthesized one by one so the current line can
-// be highlighted while it plays.
+// be highlighted while it plays. It also recognizes recorded speech for the
+// classics voice search.
 type Speech struct{}
 
 // SpeechLine is one read-aloud segment — a whole section (content, translation
@@ -651,4 +654,64 @@ func (Speech) Voices(cloudModel string) (SpeechVoices, error) {
 		}
 	}
 	return result, nil
+}
+
+// SpeechTranscript is the text recognized from recorded speech and the engine
+// that produced it.
+type SpeechTranscript struct {
+	Text   string `json:"text"`
+	Engine string `json:"engine"` // cloud | local
+}
+
+// recognizeAudioLimit caps one decoded recording at 8 MiB, well above a 15
+// second 16 kHz mono WAV.
+const recognizeAudioLimit = 8 << 20
+
+// Recognize turns recorded speech into text for the classics voice search.
+// The cloud engine uses the configured AI provider's OpenAI-compatible
+// transcription endpoint; the local whisper CLI stands in when the cloud is
+// unavailable or fails. audio is base64 encoded (a data: URL prefix is
+// allowed) and language is an optional hint, "zh" when empty.
+func (Speech) Recognize(ctx context.Context, audio string, language string) (SpeechTranscript, error) {
+	if head, encoded, ok := strings.Cut(audio, ","); ok && strings.HasPrefix(strings.TrimSpace(head), "data:") {
+		audio = encoded
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(audio))
+	if err != nil {
+		return SpeechTranscript{}, fmt.Errorf("录音解码失败: %w", err)
+	}
+	if len(data) == 0 {
+		return SpeechTranscript{}, fmt.Errorf("录音内容为空")
+	}
+	if len(data) > recognizeAudioLimit {
+		return SpeechTranscript{}, fmt.Errorf("录音过大（%d 字节），请控制在 15 秒以内", len(data))
+	}
+
+	tools, err := loadToolSettings()
+	if err != nil {
+		return SpeechTranscript{}, err
+	}
+	speech := normalizeSpeechSettings(tools.Speech)
+
+	// The logoscode engine has no transcription endpoint; leave cfg nil so
+	// the recognizer goes straight to the local whisper CLI.
+	var cloud *ai.Config
+	if cfg, err := loadClassicsAIConfig(); err == nil && cfg.Engine != ai.EngineLogoscode {
+		cloud = &cfg
+	}
+
+	started := time.Now()
+	result, err := asr.Recognize(ctx, classicsChatClient(), cloud, data, asr.Options{
+		Model:        speech.RecognizeModel,
+		Whisper:      speech.WhisperCommand,
+		WhisperModel: speech.WhisperModel,
+		Language:     language,
+	})
+	if err != nil {
+		log.Printf("speech: 语音识别失败 字节=%d: %v", len(data), err)
+		return SpeechTranscript{}, err
+	}
+	log.Printf("speech: 语音识别完成 引擎=%s 字节=%d 字数=%d 耗时=%s",
+		result.Engine, len(data), len([]rune(result.Text)), time.Since(started).Round(time.Millisecond))
+	return SpeechTranscript{Text: result.Text, Engine: result.Engine}, nil
 }

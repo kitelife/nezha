@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -504,6 +505,19 @@ func speechURL(base string) string {
 	return base + "/v1/audio/speech"
 }
 
+// transcribeURL joins a base URL with the audio transcriptions path,
+// tolerating bases that end in /v1 or the full path.
+func transcribeURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/audio/transcriptions") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/audio/transcriptions"
+	}
+	return base + "/v1/audio/transcriptions"
+}
+
 // StatusError is an API error reply; Code carries its HTTP status code.
 type StatusError struct {
 	Code   int
@@ -661,6 +675,88 @@ func (c *Client) speechViaChat(ctx context.Context, p Provider, input, model, vo
 		return nil, fmt.Errorf("语音 Base64 解码失败: %w", err)
 	}
 	return decoded, nil
+}
+
+// Transcribe sends recorded speech to the provider's OpenAI-compatible
+// /v1/audio/transcriptions endpoint and returns the recognized text. model
+// defaults to whisper-1; language is an optional hint such as "zh".
+func (c *Client) Transcribe(ctx context.Context, cfg Config, audio []byte, filename, model, language string) (string, error) {
+	if len(audio) == 0 {
+		return "", errors.New("录音内容为空")
+	}
+	cfg = Normalize(cfg)
+	p, err := cfg.Active()
+	if err != nil {
+		return "", err
+	}
+	if p.Style != StyleOpenAI {
+		return "", fmt.Errorf("当前 AI 服务（%s 风格）不支持语音识别，请选择 openai 风格的服务", p.Style)
+	}
+	httpClient, err := c.clientFor(cfg.Proxy)
+	if err != nil {
+		return "", err
+	}
+	return (&Client{http: httpClient}).transcribe(ctx, p, audio, filename, model, language)
+}
+
+// transcribe posts one recording as multipart form data to the provider's
+// transcriptions endpoint and reads the text out of its JSON reply.
+func (c *Client) transcribe(ctx context.Context, p Provider, audio []byte, filename, model, language string) (string, error) {
+	if strings.TrimSpace(filename) == "" {
+		filename = "speech.wav"
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = "whisper-1"
+	}
+	language = strings.TrimSpace(language)
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(audio); err != nil {
+		return "", err
+	}
+	_ = writer.WriteField("model", model)
+	if language != "" {
+		_ = writer.WriteField("language", language)
+	}
+	_ = writer.WriteField("response_format", "json")
+	if err := writer.Close(); err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, transcribeURL(p.BaseURL), &body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取识别结果失败: %w", err)
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", fmt.Errorf("解析识别结果失败: %w", err)
+	}
+	text := strings.TrimSpace(out.Text)
+	if text == "" {
+		return "", fmt.Errorf("识别结果为空: %s", strings.TrimSpace(string(data)))
+	}
+	return text, nil
 }
 
 // do posts the request and turns a non-200 reply into a readable error.

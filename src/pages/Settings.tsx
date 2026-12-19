@@ -502,6 +502,42 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
           ) : null}
           <p className="section-note">系统语音优先选择 zh_CN 语音；合成结果会缓存在本机数据目录。</p>
         </section>
+
+        <section className="card">
+          <div className="settings-head">
+            <h2>语音搜索识别</h2>
+            <p>
+              古文赏析搜索弹窗里的语音输入：优先用云端识别（复用上方 AI 模型中 openai
+              风格的服务），不可用或失败时回退到本地 whisper 命令行。
+            </p>
+          </div>
+          <div className="grid grid-2">
+            <Input
+              label="识别模型（可选）"
+              value={data.speech.recognize_model}
+              onChange={(event) => updateSpeech({ recognize_model: event.currentTarget.value })}
+              placeholder="留空使用 whisper-1"
+            />
+            <Input
+              label="本地 Whisper 命令（可选）"
+              value={data.speech.whisper_command}
+              onChange={(event) => updateSpeech({ whisper_command: event.currentTarget.value })}
+              placeholder="留空自动查找 whisper-cli / whisper"
+            />
+            <div className="span-2">
+              <Input
+                label="本地 Whisper 模型（可选）"
+                value={data.speech.whisper_model}
+                onChange={(event) => updateSpeech({ whisper_model: event.currentTarget.value })}
+                placeholder="whisper-cli 填 ggml 模型文件路径；whisper 填模型名（默认 base）"
+              />
+            </div>
+          </div>
+          <p className="section-note">
+            首次点击麦克风时 macOS 会请求麦克风权限；需重新构建应用以写入麦克风用途说明。本地 whisper.cpp
+            可用 brew install whisper-cpp 安装，模型文件需自行下载。
+          </p>
+        </section>
       </div>
     </div>
   );

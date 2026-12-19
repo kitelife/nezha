@@ -139,15 +139,18 @@ func (Classics) GenerateAids(id int64, progress *mygo.Channel[classics.Work]) (c
 	return ensureAids(lib, w, progress), nil
 }
 
-// Search matches the title and author terms, requiring both when they are both
-// given. Empty terms are ignored. Results are paged: offset skips earlier hits
-// and limit caps the page size, defaulting to classics.SearchLimit.
-func (Classics) Search(title string, author string, offset int, limit int) (classics.SearchResult, error) {
+// Search matches the title, author and content terms, requiring every given
+// term to match the same work. Title and author are substring matches; content
+// ignores whitespace and punctuation, so a remembered line finds the work even
+// when typed without punctuation. Empty terms are ignored. Results are paged:
+// offset skips earlier hits and limit caps the page size, defaulting to
+// classics.SearchLimit.
+func (Classics) Search(title string, author string, content string, offset int, limit int) (classics.SearchResult, error) {
 	lib, err := classicsLib()
 	if err != nil {
 		return classics.SearchResult{}, err
 	}
-	return lib.Search(title, author, offset, limit)
+	return lib.Search(title, author, content, offset, limit)
 }
 
 // Create adds a manually entered work to the library and returns the stored

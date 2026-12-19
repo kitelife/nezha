@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -508,5 +509,99 @@ func TestSpeechPropagatesOtherErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "bad voice") {
 		t.Errorf("error hides the detail: %v", err)
+	}
+}
+
+func TestTranscribeURL(t *testing.T) {
+	cases := map[string]string{
+		"https://api.example.com":                         "https://api.example.com/v1/audio/transcriptions",
+		"https://api.example.com/":                        "https://api.example.com/v1/audio/transcriptions",
+		"https://api.example.com/v1":                      "https://api.example.com/v1/audio/transcriptions",
+		"https://api.example.com/v1/audio/transcriptions": "https://api.example.com/v1/audio/transcriptions",
+	}
+	for base, want := range cases {
+		if got := transcribeURL(base); got != want {
+			t.Errorf("transcribeURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+func TestTranscribePostsMultipart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/audio/transcriptions" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("multipart: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if got := r.FormValue("model"); got != "whisper-1" {
+			t.Errorf("model = %q, want whisper-1 by default", got)
+		}
+		if got := r.FormValue("language"); got != "zh" {
+			t.Errorf("language = %q", got)
+		}
+		if got := r.FormValue("response_format"); got != "json" {
+			t.Errorf("response_format = %q", got)
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("file: %v", err)
+			return
+		}
+		defer file.Close()
+		data, _ := io.ReadAll(file)
+		if string(data) != "PCM" {
+			t.Errorf("file bytes = %q", data)
+		}
+		if header.Filename != "speech.wav" {
+			t.Errorf("filename = %q, want speech.wav by default", header.Filename)
+		}
+		w.Write([]byte(`{"text":" 床前明月光 "}`))
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	cfg := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: server.URL, Token: "t", Model: "m", Style: StyleOpenAI}}}
+	text, err := client.Transcribe(context.Background(), cfg, []byte("PCM"), "", "", "zh")
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if text != "床前明月光" {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestTranscribeRejections(t *testing.T) {
+	client := NewClientWithHTTP(http.DefaultClient)
+	cfg := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: "https://api.example.com", Token: "t", Model: "m", Style: StyleOpenAI}}}
+	if _, err := client.Transcribe(context.Background(), cfg, nil, "", "", "zh"); err == nil {
+		t.Error("empty audio accepted")
+	}
+
+	anthropic := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: "https://api.anthropic.com", Token: "t", Model: "m", Style: StyleAnthropic}}}
+	if _, err := client.Transcribe(context.Background(), anthropic, []byte("PCM"), "", "", "zh"); err == nil || !strings.Contains(err.Error(), "openai") {
+		t.Errorf("anthropic provider accepted: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"text":"  "}`))
+	}))
+	defer server.Close()
+	empty := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: server.URL, Token: "t", Model: "m", Style: StyleOpenAI}}}
+	if _, err := client.Transcribe(context.Background(), empty, []byte("PCM"), "", "", "zh"); err == nil {
+		t.Error("empty text accepted")
+	}
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":{"message":"model not found"}}`))
+	}))
+	defer failing.Close()
+	bad := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: failing.URL, Token: "t", Model: "m", Style: StyleOpenAI}}}
+	_, err := client.Transcribe(context.Background(), bad, []byte("PCM"), "", "", "zh")
+	if err == nil || !strings.Contains(err.Error(), "model not found") {
+		t.Errorf("400 detail lost: %v", err)
 	}
 }

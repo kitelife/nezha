@@ -48,7 +48,8 @@ type AISettings struct {
 	Proxy       string               `json:"proxy"`
 }
 
-// SpeechSettings configures the read-aloud voice used by the classics page.
+// SpeechSettings configures the read-aloud voice and speech recognition used
+// by the classics page.
 type SpeechSettings struct {
 	// Engine is "system" or "cloud"; "" means system.
 	Engine string `json:"engine"`
@@ -58,6 +59,13 @@ type SpeechSettings struct {
 	CloudVoice string `json:"cloud_voice"`
 	// Model overrides the cloud speech model; "" uses the provider's model.
 	Model string `json:"model"`
+	// RecognizeModel overrides the cloud speech-to-text model; "" uses whisper-1.
+	RecognizeModel string `json:"recognize_model"`
+	// WhisperCommand names the local whisper CLI; "" finds it on PATH.
+	WhisperCommand string `json:"whisper_command"`
+	// WhisperModel is a whisper.cpp ggml model file, or a model name for
+	// OpenAI's whisper CLI; "" lets the CLI pick its default.
+	WhisperModel string `json:"whisper_model"`
 }
 
 // ToolSettings is the optional executable paths and model configuration.
@@ -190,10 +198,13 @@ func normalizeSpeechSettings(cfg SpeechSettings) SpeechSettings {
 		engine = tts.EngineCloud
 	}
 	return SpeechSettings{
-		Engine:      engine,
-		SystemVoice: strings.TrimSpace(cfg.SystemVoice),
-		CloudVoice:  strings.TrimSpace(cfg.CloudVoice),
-		Model:       strings.TrimSpace(cfg.Model),
+		Engine:         engine,
+		SystemVoice:    strings.TrimSpace(cfg.SystemVoice),
+		CloudVoice:     strings.TrimSpace(cfg.CloudVoice),
+		Model:          strings.TrimSpace(cfg.Model),
+		RecognizeModel: strings.TrimSpace(cfg.RecognizeModel),
+		WhisperCommand: strings.TrimSpace(cfg.WhisperCommand),
+		WhisperModel:   strings.TrimSpace(cfg.WhisperModel),
 	}
 }
 

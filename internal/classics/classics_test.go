@@ -3,7 +3,9 @@ package classics
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -140,7 +142,7 @@ func TestRandomCombinesDynastyAndGenre(t *testing.T) {
 
 func TestGetSplitsContent(t *testing.T) {
 	lib := openFixture(t)
-	works, err := lib.Search("静夜思", "", 0, 10)
+	works, err := lib.Search("静夜思", "", "", 0, 10)
 	if err != nil || len(works.Hits) != 1 {
 		t.Fatalf("Search: %v, %d hits", err, len(works.Hits))
 	}
@@ -161,18 +163,18 @@ func TestGetSplitsContent(t *testing.T) {
 
 func TestSearchMatchesAuthorAndTitle(t *testing.T) {
 	lib := openFixture(t)
-	byAuthor, err := lib.Search("", "李白", 0, 10)
+	byAuthor, err := lib.Search("", "李白", "", 0, 10)
 	if err != nil || len(byAuthor.Hits) != 1 || byAuthor.Hits[0].Title != "静夜思" {
 		t.Fatalf("search by author: %v %#v", err, byAuthor)
 	}
-	byTitle, err := lib.Search("春晓", "", 0, 10)
+	byTitle, err := lib.Search("春晓", "", "", 0, 10)
 	if err != nil || len(byTitle.Hits) != 1 || byTitle.Hits[0].Author != "孟浩然" {
 		t.Fatalf("search by title: %v %#v", err, byTitle)
 	}
 	if byTitle.Hits[0].Excerpt == "" {
 		t.Error("search hit has no excerpt")
 	}
-	none, err := lib.Search("不存在的关键词", "", 0, 10)
+	none, err := lib.Search("不存在的关键词", "", "", 0, 10)
 	if err != nil || len(none.Hits) != 0 {
 		t.Fatalf("search miss: %v %#v", err, none)
 	}
@@ -180,16 +182,16 @@ func TestSearchMatchesAuthorAndTitle(t *testing.T) {
 
 func TestSearchCombinesTitleAndAuthor(t *testing.T) {
 	lib := openFixture(t)
-	both, err := lib.Search("静夜", "李白", 0, 10)
+	both, err := lib.Search("静夜", "李白", "", 0, 10)
 	if err != nil || len(both.Hits) != 1 || both.Hits[0].Title != "静夜思" {
 		t.Fatalf("search title+author: %v %#v", err, both)
 	}
 	// Both terms must match the same work.
-	conflict, err := lib.Search("静夜思", "孟浩然", 0, 10)
+	conflict, err := lib.Search("静夜思", "孟浩然", "", 0, 10)
 	if err != nil || len(conflict.Hits) != 0 {
 		t.Fatalf("search conflicting title+author: %v %#v", err, conflict)
 	}
-	empty, err := lib.Search("", "", 0, 10)
+	empty, err := lib.Search("", "", "", 0, 10)
 	if err != nil || len(empty.Hits) != 0 {
 		t.Fatalf("search with no terms: %v %#v", err, empty)
 	}
@@ -197,7 +199,7 @@ func TestSearchCombinesTitleAndAuthor(t *testing.T) {
 
 func TestSearchPagesThroughResults(t *testing.T) {
 	lib := openFixture(t)
-	empty, err := lib.Search("", "", 0, 10)
+	empty, err := lib.Search("", "", "", 0, 10)
 	if err != nil || len(empty.Hits) != 0 || empty.HasMore {
 		t.Fatalf("empty search should not return rows: %v %#v", err, empty)
 	}
@@ -210,11 +212,11 @@ func TestSearchPagesThroughResults(t *testing.T) {
 			t.Fatalf("insert: %v", err)
 		}
 	}
-	page1, err := lib.Search("", "李白", 0, 2)
+	page1, err := lib.Search("", "李白", "", 0, 2)
 	if err != nil || len(page1.Hits) != 2 || !page1.HasMore {
 		t.Fatalf("page1: %v %#v", err, page1)
 	}
-	page2, err := lib.Search("", "李白", 2, 2)
+	page2, err := lib.Search("", "李白", "", 2, 2)
 	if err != nil || len(page2.Hits) != 2 || page2.HasMore {
 		t.Fatalf("page2: %v %#v", err, page2)
 	}
@@ -230,9 +232,146 @@ func TestSearchPagesThroughResults(t *testing.T) {
 	}
 }
 
+func TestSearchMatchesContentIgnoringPunctuationAndLines(t *testing.T) {
+	lib := openFixture(t)
+	if _, err := lib.db.Exec(
+		"INSERT INTO poems (title, dynasty, author, genre, content) VALUES (?, ?, ?, ?, ?)",
+		"赤壁怀古节选", "宋", "苏轼", "词",
+		"大江东去，浪淘尽，千古风流人物。\n故垒西边，人道是，三国周郎赤壁。",
+	); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	// A remembered line typed without punctuation or line breaks still matches.
+	byLine, err := lib.Search("", "", "浪淘尽千古", 0, 10)
+	if err != nil || len(byLine.Hits) != 2 {
+		t.Fatalf("search content without punctuation: %v %#v", err, byLine)
+	}
+	spanning, err := lib.Search("", "", "人物故垒", 0, 10)
+	if err != nil || len(spanning.Hits) != 1 || spanning.Hits[0].Title != "赤壁怀古节选" {
+		t.Fatalf("search content across line break: %v %#v", err, spanning)
+	}
+	if !strings.Contains(spanning.Hits[0].Excerpt, "人物。 故垒") {
+		t.Errorf("content excerpt %q does not show the match", spanning.Hits[0].Excerpt)
+	}
+	miss, err := lib.Search("", "", "孤舟蓑笠翁", 0, 10)
+	if err != nil || len(miss.Hits) != 0 {
+		t.Fatalf("search content miss: %v %#v", err, miss)
+	}
+}
+
+func TestSearchContentCombinesWithTitleAndAuthor(t *testing.T) {
+	lib := openFixture(t)
+	ok, err := lib.Search("静夜", "李白", "故乡", 0, 10)
+	if err != nil || len(ok.Hits) != 1 || ok.Hits[0].Title != "静夜思" {
+		t.Fatalf("search title+author+content: %v %#v", err, ok)
+	}
+	conflict, err := lib.Search("静夜思", "", "大江东去", 0, 10)
+	if err != nil || len(conflict.Hits) != 0 {
+		t.Fatalf("search conflicting title+content: %v %#v", err, conflict)
+	}
+	wrongAuthor, err := lib.Search("", "孟浩然", "故乡", 0, 10)
+	if err != nil || len(wrongAuthor.Hits) != 0 {
+		t.Fatalf("search conflicting author+content: %v %#v", err, wrongAuthor)
+	}
+}
+
+func TestSearchContentTermNormalizesToEmpty(t *testing.T) {
+	lib := openFixture(t)
+	for _, term := range []string{"，。！", "  \n  "} {
+		res, err := lib.Search("", "", term, 0, 10)
+		if err != nil || len(res.Hits) != 0 || res.HasMore {
+			t.Fatalf("search with blank content term %q: %v %#v", term, err, res)
+		}
+	}
+}
+
+func TestSearchContentSnippetWindow(t *testing.T) {
+	lib := openFixture(t)
+	long := strings.Repeat("春", 60) + "明月光" + strings.Repeat("秋", 60)
+	if _, err := lib.db.Exec(
+		"INSERT INTO poems (title, dynasty, author, genre, content) VALUES (?, ?, ?, ?, ?)",
+		"长诗", "唐", "测试", "诗", long,
+	); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	res, err := lib.Search("长诗", "", "明月光", 0, 10)
+	if err != nil || len(res.Hits) != 1 {
+		t.Fatalf("search long content: %v %#v", err, res)
+	}
+	got := res.Hits[0].Excerpt
+	if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") {
+		t.Errorf("excerpt %q should mark both clipped ends", got)
+	}
+	if !strings.Contains(got, "明月光") {
+		t.Errorf("excerpt %q does not contain the term", got)
+	}
+	if n := utf8.RuneCountInString(got); n > snippetRunes+2 {
+		t.Errorf("excerpt %q has %d runes, want at most %d", got, n, snippetRunes+2)
+	}
+	// A match near the start keeps the beginning without a leading ellipsis.
+	head, err := lib.Search("", "", "床前明月", 0, 10)
+	if err != nil || len(head.Hits) != 1 {
+		t.Fatalf("search content prefix: %v %#v", err, head)
+	}
+	if strings.HasPrefix(head.Hits[0].Excerpt, "…") || !strings.Contains(head.Hits[0].Excerpt, "床前明月") {
+		t.Errorf("prefix match excerpt = %q", head.Hits[0].Excerpt)
+	}
+}
+
+func TestSearchContentPagesThroughResults(t *testing.T) {
+	lib := openFixture(t)
+	for _, title := range []string{"甲", "乙", "丙", "丁"} {
+		if _, err := lib.db.Exec(
+			"INSERT INTO poems (title, dynasty, author, genre, content) VALUES (?, ?, ?, ?, ?)",
+			title, "唐", "测试", "诗", "孤舟蓑笠翁，独钓寒江雪。",
+		); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	page1, err := lib.Search("", "", "孤舟", 0, 2)
+	if err != nil || len(page1.Hits) != 2 || !page1.HasMore {
+		t.Fatalf("page1: %v %#v", err, page1)
+	}
+	page2, err := lib.Search("", "", "孤舟", 2, 2)
+	if err != nil || len(page2.Hits) != 2 || page2.HasMore {
+		t.Fatalf("page2: %v %#v", err, page2)
+	}
+	seen := map[int64]bool{}
+	for _, hit := range append(page1.Hits, page2.Hits...) {
+		if seen[hit.ID] {
+			t.Errorf("hit %d repeated across pages", hit.ID)
+		}
+		seen[hit.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("got %d distinct hits, want 4", len(seen))
+	}
+}
+
+func TestSearchContentOrdersByMatchPosition(t *testing.T) {
+	lib := openFixture(t)
+	row := func(title, content string) {
+		if _, err := lib.db.Exec(
+			"INSERT INTO poems (title, dynasty, author, genre, content) VALUES (?, ?, ?, ?, ?)",
+			title, "唐", "测试", "诗", content,
+		); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	row("后现", strings.Repeat("春", 20)+"孤舟")
+	row("先现", "孤舟"+strings.Repeat("秋", 20))
+	res, err := lib.Search("", "", "孤舟", 0, 10)
+	if err != nil || len(res.Hits) != 2 {
+		t.Fatalf("search content order: %v %#v", err, res)
+	}
+	if res.Hits[0].Title != "先现" {
+		t.Errorf("search content order: got %q first, %q second", res.Hits[0].Title, res.Hits[1].Title)
+	}
+}
+
 func TestSaveAidsCachesAndKeepsExisting(t *testing.T) {
 	lib := openFixture(t)
-	hits, err := lib.Search("静夜思", "", 0, 10)
+	hits, err := lib.Search("静夜思", "", "", 0, 10)
 	if err != nil || len(hits.Hits) != 1 {
 		t.Fatalf("search: %v", err)
 	}

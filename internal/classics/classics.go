@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -279,15 +281,19 @@ func (l *Library) Random(dynasty, genre string, excludeID int64) (Work, error) {
 	return w, nil
 }
 
-// Search matches the title and author terms against the corresponding columns,
-// combining them with AND when both are given and matching either one when
-// only one is. Exact matches and shorter titles come first. When limit is 0
-// (or out of range) SearchLimit hits are returned; offset skips earlier hits
-// so the page can load more.
-func (l *Library) Search(title, author string, offset, limit int) (SearchResult, error) {
+// Search matches the title, author and content terms against the corresponding
+// columns, requiring every given term to match the same work. Title and author
+// are substring matches; content ignores whitespace and punctuation, so a
+// remembered line finds the work even when typed without punctuation. Exact
+// matches and shorter titles come first; when a content term is given, hits
+// where it appears earlier rank first. When limit is 0 (or out of range)
+// SearchLimit hits are returned; offset skips earlier hits so the page can
+// load more.
+func (l *Library) Search(title, author, content string, offset, limit int) (SearchResult, error) {
 	title = strings.TrimSpace(title)
 	author = strings.TrimSpace(author)
-	if title == "" && author == "" {
+	normContent := normalizeForSearch(content)
+	if title == "" && author == "" && normContent == "" {
 		return SearchResult{Hits: []Hit{}}, nil
 	}
 	if limit <= 0 || limit > 100 {
@@ -295,6 +301,9 @@ func (l *Library) Search(title, author string, offset, limit int) (SearchResult,
 	}
 	if offset < 0 {
 		offset = 0
+	}
+	if normContent != "" {
+		return l.searchContent(title, author, []rune(normContent), offset, limit)
 	}
 
 	var (
@@ -352,6 +361,108 @@ func (l *Library) Search(title, author string, offset, limit int) (SearchResult,
 	hasMore := len(hits) > limit
 	if hasMore {
 		hits = hits[:limit]
+	}
+	return SearchResult{Hits: hits, HasMore: hasMore}, nil
+}
+
+// contentCandidate is one row that matched every given search term, with the
+// match position in its normalized content and the exact-match flags used for
+// ordering before paging.
+type contentCandidate struct {
+	hit         Hit
+	titleExact  bool
+	authorExact bool
+	pos         int
+}
+
+// searchContent matches the content term in Go: normalized substring matching
+// cannot be expressed as a cheap SQL condition, so the title and author filters
+// run in the database and content matching, ordering and paging happen here.
+// The ordering mirrors the SQL path and then prefers hits where the term
+// appears earlier.
+func (l *Library) searchContent(title, author string, term []rune, offset, limit int) (SearchResult, error) {
+	var (
+		where     []string
+		whereArgs []any
+	)
+	if title != "" {
+		where = append(where, `title LIKE ? ESCAPE '\'`)
+		whereArgs = append(whereArgs, "%"+escapeLike(title)+"%")
+	}
+	if author != "" {
+		where = append(where, `author LIKE ? ESCAPE '\'`)
+		whereArgs = append(whereArgs, "%"+escapeLike(author)+"%")
+	}
+	query := `SELECT id, title, dynasty, author, genre, content FROM poems`
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	rows, err := l.db.Query(query, whereArgs...)
+	if err != nil {
+		return SearchResult{}, fmt.Errorf("搜索作品失败: %w", err)
+	}
+	defer rows.Close()
+
+	candidates := []contentCandidate{}
+	for rows.Next() {
+		var (
+			hit       Hit
+			dynasty   sql.NullString
+			authorCol sql.NullString
+			genre     sql.NullString
+			content   sql.NullString
+		)
+		if err := rows.Scan(&hit.ID, &hit.Title, &dynasty, &authorCol, &genre, &content); err != nil {
+			return SearchResult{}, fmt.Errorf("读取搜索结果失败: %w", err)
+		}
+		pos, snippet, ok := contentSnippet(content.String, term)
+		if !ok {
+			continue
+		}
+		hit.Dynasty = dynasty.String
+		hit.Author = authorCol.String
+		hit.Genre = genre.String
+		hit.Excerpt = snippet
+		candidates = append(candidates, contentCandidate{
+			hit:         hit,
+			titleExact:  title != "" && hit.Title == title,
+			authorExact: author != "" && hit.Author == author,
+			pos:         pos,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return SearchResult{}, fmt.Errorf("读取搜索结果失败: %w", err)
+	}
+
+	// Keep this order in step with the SQL path and content position.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.titleExact != b.titleExact {
+			return a.titleExact
+		}
+		if a.authorExact != b.authorExact {
+			return a.authorExact
+		}
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		if la, lb := utf8.RuneCountInString(a.hit.Title), utf8.RuneCountInString(b.hit.Title); la != lb {
+			return la < lb
+		}
+		return a.hit.ID < b.hit.ID
+	})
+
+	if offset >= len(candidates) {
+		return SearchResult{Hits: []Hit{}}, nil
+	}
+	end := offset + limit
+	hasMore := len(candidates) > end
+	if end > len(candidates) {
+		end = len(candidates)
+	}
+	hits := make([]Hit, 0, end-offset)
+	for _, candidate := range candidates[offset:end] {
+		hits = append(hits, candidate.hit)
 	}
 	return SearchResult{Hits: hits, HasMore: hasMore}, nil
 }
@@ -618,6 +729,109 @@ func truncateRunes(s string, limit int) string {
 		return string(runes)
 	}
 	return string(runes[:limit]) + "…"
+}
+
+// searchStrip lists the characters ignored when matching a poem's text:
+// whitespace and punctuation differ between stored copies and how a reader
+// types a remembered line.
+var searchStrip = []string{
+	" ", "\t", "\n", "\r", "\u00a0", "　",
+	"，", "。", "、", "；", "：", "？", "！", "…", "—", "·",
+	"《", "》", "「", "」", "『", "』", "（", "）", "〈", "〉",
+	"“", "”", "‘", "’", ",", ".", ";", ":", "?", "!", "\"", "'", "(", ")", "-",
+}
+
+var (
+	searchStripSet = func() map[rune]bool {
+		set := map[rune]bool{}
+		for _, s := range searchStrip {
+			for _, r := range s {
+				set[r] = true
+			}
+		}
+		return set
+	}()
+
+	searchStripper = func() *strings.Replacer {
+		pairs := make([]string, 0, len(searchStrip)*2)
+		for _, s := range searchStrip {
+			pairs = append(pairs, s, "")
+		}
+		return strings.NewReplacer(pairs...)
+	}()
+
+	lineJoiner = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+)
+
+// normalizeForSearch drops the characters in searchStrip so matching is not
+// sensitive to whitespace or punctuation.
+func normalizeForSearch(s string) string {
+	return searchStripper.Replace(s)
+}
+
+// Snippet window sizes in runes: the text shown around a content match, with
+// the match placed a little past the start so its context reads naturally.
+const (
+	snippetRunes  = 44
+	snippetBefore = 14
+)
+
+// contentSnippet locates term in raw, ignoring searchStrip characters, and
+// returns its position in the normalized rune sequence plus a single-line
+// display window around the match, marked with ellipses where it was cut.
+func contentSnippet(raw string, term []rune) (int, string, bool) {
+	if len(term) == 0 {
+		return 0, "", false
+	}
+	display := []rune(strings.TrimSpace(lineJoiner.Replace(raw)))
+	norm := make([]rune, 0, len(display))
+	at := make([]int, 0, len(display))
+	for i, r := range display {
+		if searchStripSet[r] {
+			continue
+		}
+		norm = append(norm, r)
+		at = append(at, i)
+	}
+	first := -1
+	for i := 0; i+len(term) <= len(norm); i++ {
+		matched := true
+		for j, r := range term {
+			if norm[i+j] != r {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return 0, "", false
+	}
+	matchStart, matchEnd := at[first], at[first+len(term)-1]+1
+	start := matchStart - snippetBefore
+	if start < 0 {
+		start = 0
+	}
+	after := snippetRunes - (matchEnd - start)
+	if after < 0 {
+		after = 0
+	}
+	end := matchEnd + after
+	if end > len(display) {
+		end = len(display)
+	}
+	var b strings.Builder
+	if start > 0 {
+		b.WriteRune('…')
+	}
+	b.WriteString(string(display[start:end]))
+	if end < len(display) {
+		b.WriteRune('…')
+	}
+	return first, b.String(), true
 }
 
 func escapeLike(s string) string {

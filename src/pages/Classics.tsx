@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Channel } from "mygo-runtime";
-import { BookOpen, Download, Info, Pause, Pencil, Play, Plus, RefreshCw, Search, Sparkles, Square, Volume2, X } from "lucide-react";
+import { BookOpen, Download, Info, Mic, Pause, Pencil, Play, Plus, RefreshCw, Search, Sparkles, Square, Volume2, X } from "lucide-react";
 
 import { Classics as ClassicsApi, Settings as SettingsApi, Speech as SpeechApi } from "../mygo";
-import type { Draft, Hit, SpeechLine, SpeechProgress, Tag, Work } from "../mygo";
+import type { Draft, Hit, SearchResult, SpeechLine, SpeechProgress, Tag, Work } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
+import { startRecording, wavToBase64, type RecorderHandle } from "../lib/voice-recorder";
 import {
   canvasToPdfDataUrl,
   classicsExportAvailability,
@@ -38,6 +39,15 @@ interface TagFilter {
 const EMPTY_FILTER: TagFilter = { dynasty: "", genre: "" };
 const ALL = "__all";
 const SEARCH_PAGE_SIZE = 50;
+const VOICE_MAX_MS = 15000;
+
+type VoiceState = "idle" | "starting" | "recording" | "recognizing";
+type SearchFieldKey = "title" | "author" | "content";
+
+function formatVoiceElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 const EXPORT_AIDS = [
   { key: "pinyin", label: "拼音注音", hint: "逐字标注读音" },
@@ -279,12 +289,16 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const [titleQuery, setTitleQuery] = useState("");
   const [authorQuery, setAuthorQuery] = useState("");
-  const [searchTerms, setSearchTerms] = useState({ title: "", author: "" });
+  const [contentQuery, setContentQuery] = useState("");
+  const [searchTerms, setSearchTerms] = useState({ title: "", author: "", content: "" });
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
+  const [voiceLevel, setVoiceLevel] = useState(0);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -310,6 +324,9 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const abortRef = useRef<AbortController | null>(null);
   const loadingTimerRef = useRef<number | null>(null);
   const requestRef = useRef(0);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceRecorderRef = useRef<RecorderHandle | null>(null);
+  const voiceTokenRef = useRef(0);
 
   const checkAI = useCallback(async () => {
     try {
@@ -344,6 +361,25 @@ export default function Classics({ active = true }: { active?: boolean }) {
     setSpeechError("");
     void SpeechApi.stop();
   }, []);
+
+  const stopVoiceTimer = useCallback(() => {
+    if (voiceTimerRef.current !== null) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+  }, []);
+
+  // cancelVoice drops any recording and resets the voice controls; a pending
+  // permission prompt resolves into a cancelled recorder.
+  const cancelVoice = useCallback(() => {
+    voiceTokenRef.current += 1;
+    stopVoiceTimer();
+    voiceRecorderRef.current?.cancel();
+    voiceRecorderRef.current = null;
+    setVoiceState("idle");
+    setVoiceElapsedMs(0);
+    setVoiceLevel(0);
+  }, [stopVoiceTimer]);
 
   const applyWork = (next: Work) => {
     stopSpeech();
@@ -567,6 +603,9 @@ export default function Classics({ active = true }: { active?: boolean }) {
       abortRef.current?.abort();
       void SpeechApi.stop();
       if (loadingTimerRef.current !== null) window.clearTimeout(loadingTimerRef.current);
+      voiceTokenRef.current += 1;
+      if (voiceTimerRef.current !== null) window.clearInterval(voiceTimerRef.current);
+      voiceRecorderRef.current?.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -683,17 +722,132 @@ export default function Classics({ active = true }: { active?: boolean }) {
   const searchLabel = [
     searchTerms.title ? `题目「${searchTerms.title}」` : "",
     searchTerms.author ? `作者「${searchTerms.author}」` : "",
+    searchTerms.content ? `正文「${searchTerms.content}」` : "",
   ]
     .filter(Boolean)
     .join("、");
 
-  const runSearch = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const terms = { title: titleQuery.trim(), author: authorQuery.trim() };
-    if ((!terms.title && !terms.author) || searching) return;
+  const applyVoiceTerms = (field: SearchFieldKey, text: string, result: SearchResult) => {
+    setTitleQuery(field === "title" ? text : "");
+    setAuthorQuery(field === "author" ? text : "");
+    setContentQuery(field === "content" ? text : "");
+    setSearchTerms({
+      title: field === "title" ? text : "",
+      author: field === "author" ? text : "",
+      content: field === "content" ? text : "",
+    });
+    setHits(result.hits);
+    setHasMore(result.has_more);
+  };
+
+  // voiceSearch fills the spoken text into the first of 正文 / 题目 / 作者 that
+  // finds results, so one sentence can name a line, a work or an author.
+  const voiceSearch = async (text: string) => {
     setSearching(true);
     try {
-      const result = await ClassicsApi.search(terms.title, terms.author, 0, SEARCH_PAGE_SIZE);
+      let firstResult: SearchResult | null = null;
+      for (const field of ["content", "title", "author"] as const) {
+        const terms = { title: "", author: "", content: "" };
+        terms[field] = text;
+        const result = await ClassicsApi.search(terms.title, terms.author, terms.content, 0, SEARCH_PAGE_SIZE);
+        if (result.hits.length > 0) {
+          applyVoiceTerms(field, text, result);
+          return;
+        }
+        if (firstResult === null) firstResult = result;
+      }
+      applyVoiceTerms("content", text, firstResult ?? { hits: [], has_more: false });
+    } catch (e) {
+      toast.show("error", `搜索失败：${errorMessage(e)}`);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const finishVoice = async () => {
+    const recorder = voiceRecorderRef.current;
+    if (!recorder) return;
+    voiceRecorderRef.current = null;
+    stopVoiceTimer();
+    setVoiceState("recognizing");
+    setVoiceElapsedMs(0);
+    setVoiceLevel(0);
+    let wav: Uint8Array;
+    try {
+      const recording = await recorder.stop();
+      wav = recording.wav;
+    } catch (e) {
+      setVoiceState("idle");
+      toast.show("error", errorMessage(e));
+      return;
+    }
+    if (wav.length === 0) {
+      setVoiceState("idle");
+      return;
+    }
+    try {
+      const transcript = await SpeechApi.recognize(wavToBase64(wav), "zh");
+      setVoiceState("idle");
+      const text = transcript.text.trim();
+      if (!text) {
+        toast.show("warning", "没有识别到内容，请再说一次");
+        return;
+      }
+      await voiceSearch(text);
+    } catch (e) {
+      setVoiceState("idle");
+      toast.show("error", `语音识别失败：${errorMessage(e)}`);
+    }
+  };
+
+  const startVoice = async () => {
+    if (voiceState !== "idle" || searching) return;
+    const token = ++voiceTokenRef.current;
+    setVoiceState("starting");
+    setVoiceElapsedMs(0);
+    setVoiceLevel(0);
+    let recorder: RecorderHandle;
+    try {
+      recorder = await startRecording({
+        maxDurationMs: VOICE_MAX_MS,
+        onLevel: setVoiceLevel,
+        onAutoStop: () => void finishVoice(),
+      });
+    } catch (e) {
+      if (token !== voiceTokenRef.current) return;
+      setVoiceState("idle");
+      toast.show("error", errorMessage(e));
+      return;
+    }
+    if (token !== voiceTokenRef.current) {
+      recorder.cancel();
+      return;
+    }
+    voiceRecorderRef.current = recorder;
+    setVoiceState("recording");
+    const startedAt = performance.now();
+    stopVoiceTimer();
+    voiceTimerRef.current = window.setInterval(() => {
+      setVoiceElapsedMs(performance.now() - startedAt);
+    }, 200);
+  };
+
+  const toggleVoice = () => {
+    if (voiceState === "recording") void finishVoice();
+    else if (voiceState === "idle") void startVoice();
+  };
+
+  const runSearch = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const terms = {
+      title: titleQuery.trim(),
+      author: authorQuery.trim(),
+      content: contentQuery.trim(),
+    };
+    if ((!terms.title && !terms.author && !terms.content) || searching) return;
+    setSearching(true);
+    try {
+      const result = await ClassicsApi.search(terms.title, terms.author, terms.content, 0, SEARCH_PAGE_SIZE);
       setHits(result.hits);
       setHasMore(result.has_more);
       setSearchTerms(terms);
@@ -708,7 +862,13 @@ export default function Classics({ active = true }: { active?: boolean }) {
     if (!hits || !hasMore || loadingMore) return;
     setLoadingMore(true);
     try {
-      const result = await ClassicsApi.search(searchTerms.title, searchTerms.author, hits.length, SEARCH_PAGE_SIZE);
+      const result = await ClassicsApi.search(
+        searchTerms.title,
+        searchTerms.author,
+        searchTerms.content,
+        hits.length,
+        SEARCH_PAGE_SIZE,
+      );
       setHits([...hits, ...result.hits]);
       setHasMore(result.has_more);
     } catch (e) {
@@ -720,11 +880,13 @@ export default function Classics({ active = true }: { active?: boolean }) {
 
   const openHit = (hit: Hit) => {
     stopAsking();
+    cancelVoice();
     setSearchOpen(false);
     setHits(null);
     setHasMore(false);
     setTitleQuery("");
     setAuthorQuery("");
+    setContentQuery("");
     void open(hit.id);
   };
 
@@ -1355,11 +1517,17 @@ export default function Classics({ active = true }: { active?: boolean }) {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+      <Dialog
+        open={searchOpen}
+        onOpenChange={(open) => {
+          setSearchOpen(open);
+          if (!open) cancelVoice();
+        }}
+      >
         <DialogContent
           className="classics-search-dialog"
           title="搜索作品"
-          description="可按题目、作者或两者一起筛选，点击结果直接打开该篇。"
+          description="可按题目、作者或正文一起筛选，点击结果直接打开该篇；也可以点「语音」说出原文、题目或作者。"
         >
           <div className="classics-search-modal">
             <form className="classics-search" onSubmit={runSearch}>
@@ -1377,15 +1545,51 @@ export default function Classics({ active = true }: { active?: boolean }) {
                   onValueChange={setAuthorQuery}
                   placeholder="例如：李白"
                 />
+                <div className="classics-search-content">
+                  <SearchField
+                    label="正文"
+                    value={contentQuery}
+                    onValueChange={setContentQuery}
+                    placeholder="例如：大江东去浪淘尽（可省略标点）"
+                  />
+                </div>
               </div>
-              <Button
-                variant="secondary"
-                type="submit"
-                loading={searching}
-                disabled={!titleQuery.trim() && !authorQuery.trim()}
-              >
-                搜索
-              </Button>
+              <div className="classics-search-actions">
+                {voiceState === "recording" ? (
+                  <span className="classics-voice-status" aria-live="polite">
+                    <span className="classics-voice-meter" aria-hidden="true">
+                      <i style={{ transform: `scaleY(${0.25 + voiceLevel * 0.75})` }} />
+                    </span>
+                    {formatVoiceElapsed(voiceElapsedMs)}
+                  </span>
+                ) : null}
+                <Button
+                  variant={voiceState === "recording" ? "primary" : "secondary"}
+                  type="button"
+                  aria-label={voiceState === "recording" ? "停止录音" : "语音搜索"}
+                  title="语音搜索：说一句原文、题目或作者"
+                  loading={voiceState === "starting" || voiceState === "recognizing"}
+                  disabled={searching}
+                  onClick={toggleVoice}
+                >
+                  {voiceState === "recording" ? <Square size={15} /> : <Mic size={16} />}
+                  {voiceState === "recording"
+                    ? "停止"
+                    : voiceState === "recognizing"
+                      ? "识别中…"
+                      : voiceState === "starting"
+                        ? "等待授权…"
+                        : "语音"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  type="submit"
+                  loading={searching}
+                  disabled={(!titleQuery.trim() && !authorQuery.trim() && !contentQuery.trim()) || voiceState === "recognizing"}
+                >
+                  搜索
+                </Button>
+              </div>
             </form>
 
             {hits ? (
@@ -1423,7 +1627,7 @@ export default function Classics({ active = true }: { active?: boolean }) {
                 </div>
               )
             ) : (
-              <p className="classics-result-empty">填写题目或作者后点击搜索，或按回车。</p>
+              <p className="classics-result-empty">填写题目、作者或正文后点击搜索，或按回车；也可以点「语音」说一句原文或作品名。</p>
             )}
           </div>
         </DialogContent>
