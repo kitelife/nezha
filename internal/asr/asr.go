@@ -18,10 +18,6 @@ import (
 	"github.com/xiayf/nezha/internal/execpath"
 )
 
-// DefaultCloudModel is the OpenAI transcription model used when Options.Model
-// is empty.
-const DefaultCloudModel = "whisper-1"
-
 // The engines that may produce a result.
 const (
 	EngineCloud = "cloud"
@@ -30,7 +26,8 @@ const (
 
 // Options select the cloud model and the local whisper CLI.
 type Options struct {
-	// Model overrides the cloud transcription model; "" uses whisper-1.
+	// Model overrides the cloud transcription model; "" lets the provider
+	// pick its default (whisper-1, or mimo-v2.5-asr for Xiaomi MiMo).
 	Model string
 	// Whisper names the local CLI; "" searches whisper-cli, then whisper.
 	Whisper string
@@ -63,11 +60,7 @@ func Recognize(ctx context.Context, client *ai.Client, cfg *ai.Config, audio []b
 	if cfg == nil {
 		cloudErr = errors.New("未配置可用的云端 AI 模型（需 openai 风格）")
 	} else {
-		model := strings.TrimSpace(opts.Model)
-		if model == "" {
-			model = DefaultCloudModel
-		}
-		text, err := client.Transcribe(ctx, *cfg, audio, "speech.wav", model, language)
+		text, err := client.Transcribe(ctx, *cfg, audio, "speech.wav", opts.Model, language)
 		if err == nil {
 			return Result{Text: text, Engine: EngineCloud}, nil
 		}

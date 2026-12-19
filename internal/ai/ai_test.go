@@ -573,6 +573,128 @@ func TestTranscribePostsMultipart(t *testing.T) {
 	}
 }
 
+func TestDefaultTranscribeModel(t *testing.T) {
+	if got := defaultTranscribeModel("https://api.xiaomimimo.com/v1"); got != "mimo-v2.5-asr" {
+		t.Errorf("MiMo default = %q, want mimo-v2.5-asr", got)
+	}
+	if got := defaultTranscribeModel("https://api.example.com/v1"); got != "whisper-1" {
+		t.Errorf("other default = %q, want whisper-1", got)
+	}
+	cases := map[string]bool{
+		"mimo-v2.5-asr":      true,
+		"mimo-v2.5-asr-2026": true,
+		"whisper-1":          false,
+	}
+	for model, want := range cases {
+		if got := usesChatASR(model, "https://api.example.com/v1"); got != want {
+			t.Errorf("usesChatASR(%q) = %v, want %v", model, got, want)
+		}
+	}
+	if !usesChatASR("any-model", "https://api.xiaomimimo.com/v1") {
+		t.Error("MiMo base URL should always use the chat ASR format")
+	}
+}
+
+func TestTranscribeMiMoUsesChatCompletions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path = %s, want /v1/chat/completions", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type       string `json:"type"`
+					InputAudio struct {
+						Data   string `json:"data"`
+						Format string `json:"format"`
+					} `json:"input_audio"`
+				} `json:"content"`
+			} `json:"messages"`
+			ASROptions struct {
+				Language string `json:"language"`
+			} `json:"asr_options"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Model != "mimo-v2.5-asr" {
+			t.Errorf("model = %q, want mimo-v2.5-asr", body.Model)
+		}
+		if len(body.Messages) != 1 || body.Messages[0].Role != "user" || len(body.Messages[0].Content) != 1 {
+			t.Fatalf("messages = %+v, want one user message with one part", body.Messages)
+		}
+		part := body.Messages[0].Content[0]
+		if part.Type != "input_audio" {
+			t.Errorf("part type = %q, want input_audio", part.Type)
+		}
+		wantData := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString([]byte("PCM"))
+		if part.InputAudio.Data != wantData {
+			t.Errorf("input_audio.data = %q, want %q", part.InputAudio.Data, wantData)
+		}
+		if body.ASROptions.Language != "zh" {
+			t.Errorf("asr_options.language = %q, want zh", body.ASROptions.Language)
+		}
+		if r.Header.Get("Authorization") != "Bearer t" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":" 床前明月光 "}}]}`))
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	cfg := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: server.URL, Token: "t", Model: "m", Style: StyleOpenAI}}}
+	text, err := client.Transcribe(context.Background(), cfg, []byte("PCM"), "speech.wav", "mimo-v2.5-asr", "zh")
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if text != "床前明月光" {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestTranscribeFallsBackToChatOn404(t *testing.T) {
+	var endpointHits, chatHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/audio/transcriptions":
+			endpointHits++
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"message":"no such endpoint"}}`))
+		case "/v1/chat/completions":
+			chatHits++
+			w.Write([]byte(`{"choices":[{"message":{"content":"大江东去"}}]}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClientWithHTTP(server.Client())
+	cfg := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: server.URL, Token: "t", Model: "m", Style: StyleOpenAI}}}
+	for i := 0; i < 2; i++ {
+		text, err := client.Transcribe(context.Background(), cfg, []byte("PCM"), "speech.wav", "custom-asr", "zh")
+		if err != nil {
+			t.Fatalf("Transcribe %d: %v", i, err)
+		}
+		if text != "大江东去" {
+			t.Fatalf("text %d = %q", i, text)
+		}
+	}
+	if endpointHits != 1 {
+		t.Fatalf("transcriptions endpoint hit %d times, want 1", endpointHits)
+	}
+	if chatHits != 2 {
+		t.Fatalf("chat endpoint hit %d times, want 2", chatHits)
+	}
+}
+
 func TestTranscribeRejections(t *testing.T) {
 	client := NewClientWithHTTP(http.DefaultClient)
 	cfg := Config{ActiveIndex: 0, Providers: []Provider{{BaseURL: "https://api.example.com", Token: "t", Model: "m", Style: StyleOpenAI}}}

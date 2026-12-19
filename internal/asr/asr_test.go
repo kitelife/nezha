@@ -158,6 +158,30 @@ func TestRecognizeBothFail(t *testing.T) {
 	}
 }
 
+func TestRecognizeMiMoCloud(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"content":"静夜思"}}]}`))
+	}))
+	defer server.Close()
+
+	client := ai.NewClientWithHTTP(server.Client())
+	res, err := Recognize(context.Background(), client, testConfig(server.URL), []byte("wav"), Options{
+		Model:    "mimo-v2.5-asr",
+		Language: "zh",
+	})
+	if err != nil {
+		t.Fatalf("Recognize: %v", err)
+	}
+	if res.Engine != EngineCloud || res.Text != "静夜思" {
+		t.Fatalf("result = %+v, want cloud 静夜思", res)
+	}
+}
+
 func TestRecognizeEmptyAudio(t *testing.T) {
 	if _, err := Recognize(context.Background(), ai.NewClientWithHTTP(http.DefaultClient), nil, nil, Options{}); err == nil {
 		t.Fatal("empty audio accepted")

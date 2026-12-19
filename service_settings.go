@@ -59,7 +59,8 @@ type SpeechSettings struct {
 	CloudVoice string `json:"cloud_voice"`
 	// Model overrides the cloud speech model; "" uses the provider's model.
 	Model string `json:"model"`
-	// RecognizeModel overrides the cloud speech-to-text model; "" uses whisper-1.
+	// RecognizeModel overrides the cloud speech-to-text model; "" lets the
+	// provider pick its default (whisper-1, or mimo-v2.5-asr for MiMo).
 	RecognizeModel string `json:"recognize_model"`
 	// WhisperCommand names the local whisper CLI; "" finds it on PATH.
 	WhisperCommand string `json:"whisper_command"`

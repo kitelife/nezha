@@ -160,6 +160,10 @@ type Client struct {
 	// answered 404, so later calls go straight to the chat-completions
 	// TTS format instead of probing again.
 	speechChat map[string]bool
+	// transcribeChat remembers provider+model pairs whose transcription
+	// endpoint answered 404, so later calls use the chat-completions ASR
+	// format directly.
+	transcribeChat map[string]bool
 }
 
 // NewClient follows the proxy configured in the environment (HTTPS_PROXY,
@@ -677,9 +681,13 @@ func (c *Client) speechViaChat(ctx context.Context, p Provider, input, model, vo
 	return decoded, nil
 }
 
-// Transcribe sends recorded speech to the provider's OpenAI-compatible
-// /v1/audio/transcriptions endpoint and returns the recognized text. model
-// defaults to whisper-1; language is an optional hint such as "zh".
+// Transcribe sends recorded speech to the active provider and returns the
+// recognized text. Providers that speak the OpenAI multipart
+// /v1/audio/transcriptions API (model defaults to whisper-1) are used first;
+// MiMo's ASR models (mimo-v2.5-asr) instead take the recording as an
+// input_audio part on /v1/chat/completions, and a provider whose
+// transcriptions endpoint answers 404 falls back to that same chat format on
+// later calls. language is an optional hint such as "zh".
 func (c *Client) Transcribe(ctx context.Context, cfg Config, audio []byte, filename, model, language string) (string, error) {
 	if len(audio) == 0 {
 		return "", errors.New("录音内容为空")
@@ -696,7 +704,163 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, audio []byte, filen
 	if err != nil {
 		return "", err
 	}
-	return (&Client{http: httpClient}).transcribe(ctx, p, audio, filename, model, language)
+	request := &Client{http: httpClient}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = defaultTranscribeModel(p.BaseURL)
+	}
+	if usesChatASR(model, p.BaseURL) {
+		return request.transcribeViaChat(ctx, p, audio, filename, model, language)
+	}
+	key := p.BaseURL + "\x00" + model
+	if c.transcribePrefersChat(key) {
+		return request.transcribeViaChat(ctx, p, audio, filename, model, language)
+	}
+	text, err := request.transcribe(ctx, p, audio, filename, model, language)
+	if err == nil {
+		return text, nil
+	}
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusNotFound {
+		return "", err
+	}
+	text, err = request.transcribeViaChat(ctx, p, audio, filename, model, language)
+	if err != nil {
+		return "", err
+	}
+	c.setTranscribePrefersChat(key)
+	return text, nil
+}
+
+// isMiMoBaseURL reports whether a provider's base URL points at Xiaomi MiMo's
+// API, whose ASR models are served through chat completions.
+func isMiMoBaseURL(baseURL string) bool {
+	return strings.Contains(strings.ToLower(baseURL), "xiaomimimo")
+}
+
+// defaultTranscribeModel picks the model a provider expects when the settings
+// leave it empty: MiMo serves ASR as mimo-v2.5-asr, every other
+// OpenAI-compatible provider as whisper-1.
+func defaultTranscribeModel(baseURL string) string {
+	if isMiMoBaseURL(baseURL) {
+		return "mimo-v2.5-asr"
+	}
+	return "whisper-1"
+}
+
+// usesChatASR reports whether the model takes the chat-completions ASR format
+// (an input_audio user message) rather than /v1/audio/transcriptions.
+func usesChatASR(model, baseURL string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if isMiMoBaseURL(baseURL) {
+		return true
+	}
+	return strings.HasPrefix(m, "mimo") && strings.Contains(m, "asr")
+}
+
+func (c *Client) transcribePrefersChat(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transcribeChat[key]
+}
+
+func (c *Client) setTranscribePrefersChat(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transcribeChat == nil {
+		c.transcribeChat = map[string]bool{}
+	}
+	c.transcribeChat[key] = true
+}
+
+// asrInputAudio carries one recording as a data URL, which both MiMo and
+// other chat-completions ASR providers accept.
+type asrInputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format,omitempty"`
+}
+
+type asrContentPart struct {
+	Type       string        `json:"type"`
+	InputAudio asrInputAudio `json:"input_audio"`
+}
+
+type asrChatMessage struct {
+	Role    string           `json:"role"`
+	Content []asrContentPart `json:"content"`
+}
+
+// asrOptions carries the language hint of the chat-completions ASR format.
+// MiMo accepts auto, zh and en; it auto-detects when omitted.
+type asrOptions struct {
+	Language string `json:"language,omitempty"`
+}
+
+type asrChatRequest struct {
+	Model      string           `json:"model"`
+	Messages   []asrChatMessage `json:"messages"`
+	ASROptions *asrOptions      `json:"asr_options,omitempty"`
+}
+
+// transcribeViaChat asks an ASR chat model (such as mimo-v2.5-asr) to
+// transcribe the recording, which travels base64 encoded inside the user
+// message's input_audio part, and reads the text from the reply message.
+func (c *Client) transcribeViaChat(ctx context.Context, p Provider, audio []byte, filename, model, language string) (string, error) {
+	format, mime := "wav", "audio/wav"
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(filename)), ".mp3") {
+		format, mime = "mp3", "audio/mpeg"
+	}
+	request := asrChatRequest{
+		Model: strings.TrimSpace(model),
+		Messages: []asrChatMessage{{
+			Role: "user",
+			Content: []asrContentPart{{
+				Type:       "input_audio",
+				InputAudio: asrInputAudio{Data: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(audio)},
+			}},
+		}},
+	}
+	if strings.EqualFold(format, "mp3") {
+		request.Messages[0].Content[0].InputAudio.Format = format
+	}
+	if lang := strings.TrimSpace(language); lang != "" {
+		request.ASROptions = &asrOptions{Language: lang}
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openaiChatURL(p.BaseURL), bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取识别结果失败: %w", err)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", fmt.Errorf("解析识别结果失败: %w", err)
+	}
+	if len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
+		return "", fmt.Errorf("识别结果为空: %s", strings.TrimSpace(string(data)))
+	}
+	return strings.TrimSpace(out.Choices[0].Message.Content), nil
 }
 
 // transcribe posts one recording as multipart form data to the provider's

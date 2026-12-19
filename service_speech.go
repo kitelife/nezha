@@ -663,9 +663,9 @@ type SpeechTranscript struct {
 	Engine string `json:"engine"` // cloud | local
 }
 
-// recognizeAudioLimit caps one decoded recording at 8 MiB, well above a 15
-// second 16 kHz mono WAV.
-const recognizeAudioLimit = 8 << 20
+// recognizeAudioLimit caps one decoded recording at 7 MiB: a 15 second 16 kHz
+// mono WAV is about 0.5 MB, and MiMo's base64 audio input stops at 10 MB.
+const recognizeAudioLimit = 7 << 20
 
 // Recognize turns recorded speech into text for the classics voice search.
 // The cloud engine uses the configured AI provider's OpenAI-compatible

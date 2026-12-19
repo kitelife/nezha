@@ -508,7 +508,8 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
             <h2>语音搜索识别</h2>
             <p>
               古文赏析搜索弹窗里的语音输入：优先用云端识别（复用上方 AI 模型中 openai
-              风格的服务），不可用或失败时回退到本地 whisper 命令行。
+              风格的服务；MiMo 服务走 chat 接口的 mimo-v2.5-asr，其余走 /v1/audio/transcriptions，
+              默认 whisper-1），不可用或失败时回退到本地 whisper 命令行。
             </p>
           </div>
           <div className="grid grid-2">
@@ -516,7 +517,7 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
               label="识别模型（可选）"
               value={data.speech.recognize_model}
               onChange={(event) => updateSpeech({ recognize_model: event.currentTarget.value })}
-              placeholder="留空使用 whisper-1"
+              placeholder="留空：MiMo 用 mimo-v2.5-asr，其他用 whisper-1"
             />
             <Input
               label="本地 Whisper 命令（可选）"

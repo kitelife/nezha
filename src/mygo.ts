@@ -182,7 +182,10 @@ export interface SpeechSettings {
   cloud_voice: string;
   /** Model overrides the cloud speech model; "" uses the provider's model. */
   model: string;
-  /** RecognizeModel overrides the cloud speech-to-text model; "" uses whisper-1. */
+  /**
+   * RecognizeModel overrides the cloud speech-to-text model; "" lets the
+   * provider pick its default (whisper-1, or mimo-v2.5-asr for MiMo).
+   */
   recognize_model: string;
   /** WhisperCommand names the local whisper CLI; "" finds it on PATH. */
   whisper_command: string;
