@@ -522,6 +522,74 @@ func transcribeURL(base string) string {
 	return base + "/v1/audio/transcriptions"
 }
 
+// isDeepSeekBaseURL reports whether a provider's base URL points at DeepSeek's
+// API, whose speech and transcription tools live under /v1/tools.
+func isDeepSeekBaseURL(baseURL string) bool {
+	return strings.Contains(strings.ToLower(baseURL), "deepseek")
+}
+
+// toolsURL joins a base URL with a DeepSeek tools path such as "tts" or
+// "asr", tolerating bases that end in /v1 or /v1/tools.
+func toolsURL(base, tool string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/v1/tools/"+tool) {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1/tools") {
+		return base + "/" + tool
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/tools/" + tool
+	}
+	return base + "/v1/tools/" + tool
+}
+
+// toolsSpeechRequest is the body of DeepSeek's /v1/tools/tts call. The voice
+// is stella (default) or tide; the language follows the text automatically.
+type toolsSpeechRequest struct {
+	Text    string `json:"text"`
+	VoiceID string `json:"voice_id,omitempty"`
+	Format  string `json:"format"`
+}
+
+// speechDeepSeek synthesizes through DeepSeek's tools TTS endpoint, which
+// streams a wav (or pcm) body back as the response.
+func (c *Client) speechDeepSeek(ctx context.Context, p Provider, input, voice string) ([]byte, error) {
+	text := strings.TrimSpace(input)
+	if text == "" {
+		return nil, fmt.Errorf("朗读内容为空")
+	}
+	body, err := json.Marshal(toolsSpeechRequest{
+		Text:    text,
+		VoiceID: strings.TrimSpace(voice),
+		Format:  "wav",
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, toolsURL(p.BaseURL, "tts"), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取语音失败: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("语音服务没有返回音频")
+	}
+	return data, nil
+}
+
 // StatusError is an API error reply; Code carries its HTTP status code.
 type StatusError struct {
 	Code   int
@@ -533,12 +601,16 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("API 错误 (%s): %s", e.Status, e.Detail)
 }
 
-// Speech synthesizes input into spoken audio through the provider's
-// OpenAI-compatible endpoint and returns the raw audio bytes. Voice selects
-// the timbre; "" lets the provider pick its default. Providers without a
-// /v1/audio/speech endpoint (such as MiMo's TTS models) fall back to the
-// chat-completions audio format on a 404 and remember the working way.
+// Speech synthesizes input into spoken audio and returns the raw audio bytes.
+// Voice selects the timbre; "" lets the provider pick its default. DeepSeek
+// providers use their /v1/tools/tts endpoint (voice_id stella or tide). Other
+// providers post to the OpenAI-compatible /v1/audio/speech endpoint, with a
+// 404 falling back to the chat-completions audio format (as MiMo's TTS models
+// need) and remembering the working way.
 func (c *Client) Speech(ctx context.Context, p Provider, input, model, voice string) ([]byte, error) {
+	if isDeepSeekBaseURL(p.BaseURL) {
+		return c.speechDeepSeek(ctx, p, input, voice)
+	}
 	key := p.BaseURL + "\x00" + model
 	if c.speechPrefersChat(key) {
 		return c.speechViaChat(ctx, p, input, model, voice)
@@ -682,12 +754,13 @@ func (c *Client) speechViaChat(ctx context.Context, p Provider, input, model, vo
 }
 
 // Transcribe sends recorded speech to the active provider and returns the
-// recognized text. Providers that speak the OpenAI multipart
-// /v1/audio/transcriptions API (model defaults to whisper-1) are used first;
-// MiMo's ASR models (mimo-v2.5-asr) instead take the recording as an
-// input_audio part on /v1/chat/completions, and a provider whose
-// transcriptions endpoint answers 404 falls back to that same chat format on
-// later calls. language is an optional hint such as "zh".
+// recognized text. DeepSeek providers use their /v1/tools/asr endpoint, which
+// takes the recording as multipart file data and detects the language from
+// the audio. Other OpenAI-compatible providers post multipart to
+// /v1/audio/transcriptions (model defaults to whisper-1) — MiMo's ASR models
+// (mimo-v2.5-asr) instead take an input_audio part on /v1/chat/completions,
+// and a provider whose transcriptions endpoint answers 404 falls back to that
+// same chat format on later calls. language is an optional hint such as "zh".
 func (c *Client) Transcribe(ctx context.Context, cfg Config, audio []byte, filename, model, language string) (string, error) {
 	if len(audio) == 0 {
 		return "", errors.New("录音内容为空")
@@ -705,6 +778,9 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, audio []byte, filen
 		return "", err
 	}
 	request := &Client{http: httpClient}
+	if isDeepSeekBaseURL(p.BaseURL) {
+		return request.transcribeDeepSeek(ctx, p, audio, filename)
+	}
 	model = strings.TrimSpace(model)
 	if model == "" {
 		model = defaultTranscribeModel(p.BaseURL)
@@ -863,6 +939,61 @@ func (c *Client) transcribeViaChat(ctx context.Context, p Provider, audio []byte
 	return strings.TrimSpace(out.Choices[0].Message.Content), nil
 }
 
+// transcribeDeepSeek posts the recording to DeepSeek's tools ASR endpoint,
+// which takes multipart file data and answers {text, duration_ms}; the
+// language is detected from the audio, so no language hint is sent.
+func (c *Client) transcribeDeepSeek(ctx context.Context, p Provider, audio []byte, filename string) (string, error) {
+	if strings.TrimSpace(filename) == "" {
+		filename = "speech.wav"
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(audio); err != nil {
+		return "", err
+	}
+	if err := writer.Close(); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, toolsURL(p.BaseURL, "asr"), &body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取识别结果失败: %w", err)
+	}
+	return parseTranscriptionText(data)
+}
+
+// parseTranscriptionText reads the text field shared by the OpenAI
+// transcriptions reply and DeepSeek's ASR reply.
+func parseTranscriptionText(data []byte) (string, error) {
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", fmt.Errorf("解析识别结果失败: %w", err)
+	}
+	text := strings.TrimSpace(out.Text)
+	if text == "" {
+		return "", fmt.Errorf("识别结果为空: %s", strings.TrimSpace(string(data)))
+	}
+	return text, nil
+}
+
 // transcribe posts one recording as multipart form data to the provider's
 // transcriptions endpoint and reads the text out of its JSON reply.
 func (c *Client) transcribe(ctx context.Context, p Provider, audio []byte, filename, model, language string) (string, error) {
@@ -910,17 +1041,7 @@ func (c *Client) transcribe(ctx context.Context, p Provider, audio []byte, filen
 	if err != nil {
 		return "", fmt.Errorf("读取识别结果失败: %w", err)
 	}
-	var out struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return "", fmt.Errorf("解析识别结果失败: %w", err)
-	}
-	text := strings.TrimSpace(out.Text)
-	if text == "" {
-		return "", fmt.Errorf("识别结果为空: %s", strings.TrimSpace(string(data)))
-	}
-	return text, nil
+	return parseTranscriptionText(data)
 }
 
 // do posts the request and turns a non-200 reply into a readable error.

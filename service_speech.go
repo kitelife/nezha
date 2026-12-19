@@ -114,6 +114,37 @@ func isMiMoTTS(model, baseURL string) bool {
 	return strings.Contains(strings.ToLower(baseURL), "xiaomimimo")
 }
 
+// The preset voices of DeepSeek's tools TTS endpoint.
+var deepSeekSpeechVoices = []SpeechVoice{
+	{Name: "stella", Label: "Stella 海星 · 女声（默认）"},
+	{Name: "tide", Label: "Tide 暗潮 · 男声"},
+}
+
+// deepSeekVoiceSet is the preset DeepSeek voice names.
+var deepSeekVoiceSet = func() map[string]bool {
+	set := make(map[string]bool, len(deepSeekSpeechVoices))
+	for _, voice := range deepSeekSpeechVoices {
+		set[voice.Name] = true
+	}
+	return set
+}()
+
+// isDeepSeekProvider reports whether the provider's base URL points at
+// DeepSeek's API, whose speech tools take voice_id stella or tide.
+func isDeepSeekProvider(baseURL string) bool {
+	return strings.Contains(strings.ToLower(baseURL), "deepseek")
+}
+
+// supportsStyleTags reports whether the cloud engine understands the "(风格)"
+// prefix that carries reading-style labels. Only MiMo's TTS models do; other
+// engines (such as DeepSeek) would speak the labels aloud.
+func supportsStyleTags(model, baseURL string) bool {
+	if isDeepSeekProvider(baseURL) {
+		return false
+	}
+	return isMiMoTTS(model, baseURL)
+}
+
 // mimoVoiceSet is the preset MiMo voice names.
 var mimoVoiceSet = func() map[string]bool {
 	set := make(map[string]bool, len(mimoSpeechVoices))
@@ -237,17 +268,30 @@ func (Speech) Speak(ctx context.Context, lines []SpeechLine, opts SpeechOptions,
 		voice = speech.CloudVoice
 	}
 
-	var cloud *ai.Config
+	var (
+		cloud     *ai.Config
+		styleTags bool
+	)
 	if engine == tts.EngineCloud {
 		cfg, err := loadClassicsAIConfig()
 		if err != nil {
 			return err
 		}
 		cloud = &cfg
-		// The MiMo TTS models only accept their own preset voices; a voice
-		// saved from another provider falls back to the default.
-		if provider, err := cloud.Active(); err == nil && isMiMoTTS(speech.Model, provider.BaseURL) && !mimoVoiceSet[speech.CloudVoice] {
-			voice = "mimo_default"
+		// DeepSeek and the MiMo TTS models only accept their own preset voices;
+		// a voice saved from another provider falls back to the default.
+		if provider, err := cloud.Active(); err == nil {
+			styleTags = supportsStyleTags(speech.Model, provider.BaseURL)
+			switch {
+			case isDeepSeekProvider(provider.BaseURL):
+				if !deepSeekVoiceSet[speech.CloudVoice] {
+					voice = "stella"
+				}
+			case isMiMoTTS(speech.Model, provider.BaseURL):
+				if !mimoVoiceSet[speech.CloudVoice] {
+					voice = "mimo_default"
+				}
+			}
 		}
 	}
 
@@ -297,11 +341,11 @@ func (Speech) Speak(ctx context.Context, lines []SpeechLine, opts SpeechOptions,
 	}()
 
 	// The producer synthesizes the segments in order, one ahead of playback.
-	// The content segment gets style tags from the chat model (riding as
-	// "(风格)" labels the TTS never reads aloud) and its polyphonic
-	// characters rewritten to homophones of the readings the stored pinyin
-	// gives, so neither the style nor the pronunciation depends on
-	// instruction-following the TTS models handle poorly.
+	// The content segment gets its polyphonic characters rewritten to
+	// homophones of the readings the stored pinyin gives, so the pronunciation
+	// does not depend on instruction-following the TTS models handle poorly.
+	// Engines that understand style labels (MiMo TTS) additionally get them as
+	// a leading "(风格)" prefix, which the model skips instead of speaking.
 	results := make(chan speechResult, 1)
 	go func() {
 		for _, segment := range segments {
@@ -326,7 +370,7 @@ func (Speech) Speak(ctx context.Context, lines []SpeechLine, opts SpeechOptions,
 					log.Printf("speech: 多音字校正: %q", corrected)
 					text = corrected
 				}
-				if cloud != nil && segment.Source == "content" {
+				if styleTags && segment.Source == "content" {
 					if tags, err := speechStyleTags(pctx, classicsChatClient(), *cloud, segment.Text); err != nil {
 						if pctx.Err() == nil {
 							// A failed analysis costs nuance, not the reading.
@@ -648,7 +692,10 @@ func (Speech) Voices(cloudModel string) (SpeechVoices, error) {
 	if cfg, err := loadClassicsAIConfig(); err == nil {
 		if provider, err := cfg.Active(); err == nil && provider.Style == ai.StyleOpenAI {
 			result.CloudAvailable = true
-			if isMiMoTTS(cloudModel, provider.BaseURL) {
+			switch {
+			case isDeepSeekProvider(provider.BaseURL):
+				result.Cloud = deepSeekSpeechVoices
+			case isMiMoTTS(cloudModel, provider.BaseURL):
 				result.Cloud = mimoSpeechVoices
 			}
 		}

@@ -12,7 +12,7 @@
 | 页面 `MediaRecorder` 录 `audio/mp4` | 不采用：本地 whisper 需要 wav，还得依赖 ffmpeg 转码 |
 | Go 侧 ffmpeg avfoundation 录音 | 不采用：强依赖 ffmpeg，且麦克风权限会归到 ffmpeg 而不是应用 |
 | 页面 Web Audio 采集 + 自编码 16 kHz 单声道 PCM16 WAV | **采用**：零新依赖，云端接口与 whisper-cli 都直接接受；附带电平条所需的分块数据 |
-| 云端 `whisper-1` / MiMo `mimo-v2.5-asr` 为主 + 本地 `whisper-cli` / `whisper` 兜底 | **采用**：复用已有 AI 配置（MiMo 服务自动用 `mimo-v2.5-asr`，其余走 `/v1/audio/transcriptions`），离线/无转写能力的服务仍可用 |
+| 云端 `whisper-1` / MiMo `mimo-v2.5-asr` / DeepSeek `tools/asr` 为主 + 本地 `whisper-cli` / `whisper` 兜底 | **采用**：复用已有 AI 配置（DeepSeek 服务走 `/v1/tools/asr`，MiMo 自动用 `mimo-v2.5-asr`，其余走 `/v1/audio/transcriptions`），离线/无转写能力的服务仍可用 |
 
 ## 架构
 
@@ -44,10 +44,11 @@ service_settings.go SpeechSettings 增 recognize_model / whisper_command / whisp
 
 ### 识别细节
 
-- 云端：`ai.Client.Transcribe` 按服务能力分两种协议：
+- 云端：`ai.Client.Transcribe` 按服务能力分三种协议：
+  - **DeepSeek ASR**（provider base URL 含 `deepseek`）：`POST {base}/v1/tools/asr`，`multipart/form-data` 的 `file` 字段传 16 位 PCM WAV（或 Ogg Opus）；无模型与语种参数（语种由服务端自动识别），文件上限 8 MiB、时长上限 120 秒；响应取 `text`（`{request_id, text, duration_ms}`）。
   - **OpenAI 标准转写**：`POST {base}/v1/audio/transcriptions`，`multipart/form-data` 字段 `file`（`speech.wav`）、`model`（默认 `whisper-1`）、`language`（默认 `zh`）、`response_format=json`；响应取 `text`。
   - **MiMo Chat ASR**（`mimo-v2.5-asr`）：`POST {base}/v1/chat/completions`，`messages` 为单条 user 消息、`content` 为 `{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,..."}}`，`asr_options.language` 传 `zh`（支持 `auto` / `zh` / `en`）；响应取 `choices[0].message.content`。仅支持 wav / mp3，Base64 后上限 10 MB。
-  - 路由规则：provider base URL 含 `xiaomimimo`，或模型名以 `mimo` 开头且含 `asr` → 直接走 Chat ASR；模型留空时 MiMo 服务默认 `mimo-v2.5-asr`，其他服务默认 `whisper-1`。其他服务若 `/v1/audio/transcriptions` 返回 404，自动回退到 Chat ASR 并记住该 provider+model 组合（与云端 TTS 的 404 回退一致）。
+  - 路由规则：provider base URL 含 `deepseek` → DeepSeek tools/asr；含 `xiaomimimo`，或模型名以 `mimo` 开头且含 `asr` → MiMo Chat ASR；模型留空时 MiMo 服务默认 `mimo-v2.5-asr`，其他服务默认 `whisper-1`。其他服务若 `/v1/audio/transcriptions` 返回 404，自动回退到 Chat ASR 并记住该 provider+model 组合（与云端 TTS 的 404 回退一致）。
   - 仅支持 `openai` 风格 provider；`AI.Engine == logoscode` 时直接走本地。
 - 本地：`Whisper` 配置为空时先找 `whisper-cli` 再找 `whisper`，也支持 `NEZHA_WHISPER` 覆盖（`execpath.LookOverride`）。文件名含 `whisper-cli` / `whisper-cpp` 按 whisper.cpp 调用：`-m <ggml 模型> -f speech.wav -l zh -nt -otxt`，读取 `speech.wav.txt`（兼容 `speech.txt`）；否则按 OpenAI `whisper` 调用：`speech.wav --model <base|模型名> --language zh --output_format txt --output_dir <tmp>`，读取 `speech.txt`。
 - 两条路都失败时返回合并错误「语音识别失败：云端：…；本地：…」，方便判断该配 AI 还是该装 whisper。

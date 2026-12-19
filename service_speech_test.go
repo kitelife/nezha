@@ -147,6 +147,43 @@ func TestParsePolyphoneReadings(t *testing.T) {
 	}
 }
 
+func TestSupportsStyleTags(t *testing.T) {
+	cases := []struct {
+		model, base string
+		want        bool
+	}{
+		{"mimo-v2.5-tts", "https://api.xiaomimimo.com/v1", true},
+		{"", "https://api.xiaomimimo.com/v1", true},
+		{"", "https://api.deepseek.com/v1", false},
+		// A leftover MiMo model name must not enable style tags on DeepSeek.
+		{"mimo-v2.5-tts", "https://api.deepseek.com/v1", false},
+		{"whisper-1", "https://api.openai.com/v1", false},
+		{"", "https://api.example.com/v1", false},
+	}
+	for _, c := range cases {
+		if got := supportsStyleTags(c.model, c.base); got != c.want {
+			t.Errorf("supportsStyleTags(%q, %q) = %v, want %v", c.model, c.base, got, c.want)
+		}
+	}
+}
+
+func TestDeepSeekVoiceSelection(t *testing.T) {
+	if !isDeepSeekProvider("https://api.deepseek.com/v1") {
+		t.Error("DeepSeek base URL not detected")
+	}
+	if isDeepSeekProvider("https://api.xiaomimimo.com/v1") {
+		t.Error("MiMo base URL misdetected as DeepSeek")
+	}
+	for _, voice := range []string{"stella", "tide"} {
+		if !deepSeekVoiceSet[voice] {
+			t.Errorf("DeepSeek preset voice %q missing", voice)
+		}
+	}
+	if deepSeekVoiceSet["alloy"] {
+		t.Error("OpenAI voice counted as a DeepSeek preset")
+	}
+}
+
 func TestRecognizeRejectsBadAudio(t *testing.T) {
 	ctx := context.Background()
 	if _, err := (Speech{}).Recognize(ctx, "not-base64!!", "zh"); err == nil {

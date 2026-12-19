@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -509,6 +510,146 @@ func TestSpeechPropagatesOtherErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "bad voice") {
 		t.Errorf("error hides the detail: %v", err)
+	}
+}
+
+func TestIsDeepSeekBaseURL(t *testing.T) {
+	for _, base := range []string{"https://api.deepseek.com", "https://api.deepseek.com/v1", "https://API.DEEPSEEK.com/"} {
+		if !isDeepSeekBaseURL(base) {
+			t.Errorf("isDeepSeekBaseURL(%q) = false, want true", base)
+		}
+	}
+	for _, base := range []string{"https://api.example.com", "https://api.xiaomimimo.com/v1"} {
+		if isDeepSeekBaseURL(base) {
+			t.Errorf("isDeepSeekBaseURL(%q) = true, want false", base)
+		}
+	}
+}
+
+func TestToolsURL(t *testing.T) {
+	cases := map[string]string{
+		"https://api.deepseek.com":              "https://api.deepseek.com/v1/tools/tts",
+		"https://api.deepseek.com/":             "https://api.deepseek.com/v1/tools/tts",
+		"https://api.deepseek.com/v1":           "https://api.deepseek.com/v1/tools/tts",
+		"https://api.deepseek.com/v1/tools":     "https://api.deepseek.com/v1/tools/tts",
+		"https://api.deepseek.com/v1/tools/tts": "https://api.deepseek.com/v1/tools/tts",
+	}
+	for base, want := range cases {
+		if got := toolsURL(base, "tts"); got != want {
+			t.Errorf("toolsURL(%q, tts) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+// hostRewriteTransport sends requests for the provider's real host to a local
+// httptest server, so DeepSeek's URL-based routing can be exercised offline.
+type hostRewriteTransport struct{ target *url.URL }
+
+func (h hostRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = h.target.Scheme
+	clone.URL.Host = h.target.Host
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func deepSeekTestClient(t *testing.T, handler http.HandlerFunc) (*Client, Config) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse server url: %v", err)
+	}
+	client := NewClientWithHTTP(&http.Client{Transport: hostRewriteTransport{target: target}})
+	cfg := Config{ActiveIndex: 0, Providers: []Provider{{
+		BaseURL: "https://api.deepseek.com/v1",
+		Token:   "ds-key",
+		Model:   "deepseek-chat",
+		Style:   StyleOpenAI,
+	}}}
+	return client, cfg
+}
+
+func TestSpeechDeepSeekUsesToolsEndpoint(t *testing.T) {
+	client, cfg := deepSeekTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tools/tts" {
+			t.Errorf("path = %s, want /v1/tools/tts", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer ds-key" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		var body struct {
+			Text    string `json:"text"`
+			VoiceID string `json:"voice_id"`
+			Format  string `json:"format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Text != "床前明月光" || body.VoiceID != "stella" || body.Format != "wav" {
+			t.Errorf("body = %+v, want wav/stella text", body)
+		}
+		w.Write([]byte("wav-bytes"))
+	})
+	p, err := cfg.Active()
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+	}
+	data, err := client.Speech(context.Background(), p, "床前明月光", "", "stella")
+	if err != nil {
+		t.Fatalf("Speech: %v", err)
+	}
+	if string(data) != "wav-bytes" {
+		t.Fatalf("data = %q", data)
+	}
+}
+
+func TestTranscribeDeepSeekUsesToolsEndpoint(t *testing.T) {
+	client, cfg := deepSeekTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tools/asr" {
+			t.Errorf("path = %s, want /v1/tools/asr", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer ds-key" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("multipart: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if got := r.FormValue("language"); got != "" {
+			t.Errorf("language = %q, DeepSeek ASR has no language field", got)
+		}
+		if got := r.FormValue("model"); got != "" {
+			t.Errorf("model = %q, DeepSeek ASR has no model field", got)
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("file: %v", err)
+			return
+		}
+		defer file.Close()
+		data, _ := io.ReadAll(file)
+		if string(data) != "PCM" {
+			t.Errorf("file bytes = %q", data)
+		}
+		if header.Filename != "speech.wav" {
+			t.Errorf("filename = %q, want speech.wav", header.Filename)
+		}
+		w.Write([]byte(`{"request_id":"r","text":" 上海今天天气怎么样？ ","duration_ms":3200}`))
+	})
+	text, err := client.Transcribe(context.Background(), cfg, []byte("PCM"), "speech.wav", "whisper-1", "zh")
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if text != "上海今天天气怎么样？" {
+		t.Fatalf("text = %q", text)
 	}
 }
 

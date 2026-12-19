@@ -439,7 +439,8 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
             <h2>语音朗读</h2>
             <p>
               古文赏析朗读时使用的语音。系统语音离线可用；云端语音通过上方 AI 模型中 openai
-              风格的服务合成，音质更好。
+              风格的服务合成，音质更好（DeepSeek 服务用 stella / tide 音色，MiMo 用 MiMo
+              预设音色）。
             </p>
           </div>
 
@@ -478,7 +479,7 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
                 label="语音模型（可选）"
                 value={data.speech.model}
                 onChange={(event) => updateSpeech({ model: event.currentTarget.value })}
-                placeholder="留空使用当前 AI 模型"
+                placeholder="DeepSeek 无需填写；其他留空使用当前 AI 模型"
               />
             </div>
           ) : voices && voices.system.length > 0 ? (
@@ -508,8 +509,9 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
             <h2>语音搜索识别</h2>
             <p>
               古文赏析搜索弹窗里的语音输入：优先用云端识别（复用上方 AI 模型中 openai
-              风格的服务；MiMo 服务走 chat 接口的 mimo-v2.5-asr，其余走 /v1/audio/transcriptions，
-              默认 whisper-1），不可用或失败时回退到本地 whisper 命令行。
+              风格的服务；DeepSeek 服务走 /v1/tools/asr 并自动识别语种，MiMo 服务走 chat
+              接口的 mimo-v2.5-asr，其余走 /v1/audio/transcriptions，默认 whisper-1），不可用或失败时回退到本地
+              whisper 命令行。
             </p>
           </div>
           <div className="grid grid-2">
@@ -517,7 +519,7 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
               label="识别模型（可选）"
               value={data.speech.recognize_model}
               onChange={(event) => updateSpeech({ recognize_model: event.currentTarget.value })}
-              placeholder="留空：MiMo 用 mimo-v2.5-asr，其他用 whisper-1"
+              placeholder="留空：DeepSeek 无需填写；MiMo 用 mimo-v2.5-asr，其他用 whisper-1"
             />
             <Input
               label="本地 Whisper 命令（可选）"

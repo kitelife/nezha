@@ -110,3 +110,12 @@ service_speech.go   Speech 绑定服务 + 单例播放器
 3. `service_speech.go` + `main.go` 注册
 4. 前端朗读面板 + 样式
 5. `bun run generate` + 测试
+
+## 后续适配：DeepSeek 语音合成
+
+provider base URL 含 `deepseek` 时，`ai.Client.Speech` 不再请求 `/v1/audio/speech`，而是调用 DeepSeek 工具接口 `POST {base}/v1/tools/tts`：
+
+- 请求 JSON：`{text, voice_id, format: "wav"}`；响应体直接是 `audio/wav` 音频流（文本上限 10,000 计费字符、请求体 64 KiB、不支持调节语速，语种随文本自动识别）。
+- 音色列表切换为 `stella`（女声，默认）与 `tide`（男声）；`Speech.Voices` 按当前 provider 返回对应列表，朗读时若保存的音色不属于 DeepSeek 集合则回退 `stella`。
+- `"(风格)"` 朗读风格标签前缀只对 MiMo TTS 模型发送（`supportsStyleTags`）；DeepSeek 等其余引擎不发送，否则会把标签当正文读出来。
+- 设置页「语音模型」对 DeepSeek 无需填写。

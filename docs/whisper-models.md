@@ -41,4 +41,4 @@ curl -L -o ~/.x-nezha/models/ggml-large-v3-turbo-q5_0.bin \
 
 - 可替换为社区中文微调版（如 Belle 系列的 ggml 文件）：只要是与 Whisper 架构兼容的 ggml 模型文件，程序按同一方式调用，直接在设置里换路径即可。
 - 程序固定向 whisper 传 `-l zh`（中文），无需额外设置语言。
-- 若已配置支持 `/v1/audio/transcriptions` 的 openai 风格云端模型，或使用 Xiaomi MiMo 服务（默认模型 `mimo-v2.5-asr`，走 chat 接口的 input_audio 格式），本地模型只在云端失败时才被调用，不必追求最大模型。
+- 若已配置支持 `/v1/audio/transcriptions` 的 openai 风格云端模型、DeepSeek（走 `/v1/tools/asr`，自动识别语种）或 Xiaomi MiMo 服务（默认模型 `mimo-v2.5-asr`，走 chat 接口的 input_audio 格式），本地模型只在云端失败时才被调用，不必追求最大模型。
