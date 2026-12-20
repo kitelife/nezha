@@ -187,3 +187,129 @@ func TestRecognizeEmptyAudio(t *testing.T) {
 		t.Fatal("empty audio accepted")
 	}
 }
+
+func TestRecognizeResolvesBareModelName(t *testing.T) {
+	argsLog := filepath.Join(t.TempDir(), "args.txt")
+	script := writeScript(t, "whisper-cli",
+		"#!/bin/sh\n"+
+			"printf '%s\\n' \"$@\" > "+argsLog+"\n"+
+			"while [ $# -gt 0 ]; do\n"+
+			"  if [ \"$1\" = \"-f\" ]; then printf '%s\\n' '床前明月光' > \"$2.txt\"; fi\n"+
+			"  shift\n"+
+			"done\n")
+	modelsDir := t.TempDir()
+	modelPath := filepath.Join(modelsDir, "ggml-test.bin")
+	if err := os.WriteFile(modelPath, []byte("ggml"), 0o600); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+
+	client := ai.NewClientWithHTTP(http.DefaultClient)
+	res, err := Recognize(context.Background(), client, nil, []byte("wav"), Options{
+		Whisper:      script,
+		WhisperModel: "ggml-test.bin",
+		ModelDirs:    []string{filepath.Join(modelsDir, "missing"), modelsDir},
+	})
+	if err != nil {
+		t.Fatalf("Recognize: %v", err)
+	}
+	if res.Engine != EngineLocal || res.Text != "床前明月光" {
+		t.Fatalf("result = %+v, want local 床前明月光", res)
+	}
+	args, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args: %v", err)
+	}
+	for _, want := range []string{"-m\n", modelPath + "\n"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("whisper-cli args = %q, missing %q", string(args), want)
+		}
+	}
+}
+
+func TestRecognizeMissingBareModelName(t *testing.T) {
+	script := writeScript(t, "whisper-cli", "#!/bin/sh\nexit 0\n")
+	modelsDir := t.TempDir()
+
+	client := ai.NewClientWithHTTP(http.DefaultClient)
+	_, err := Recognize(context.Background(), client, nil, []byte("wav"), Options{
+		Whisper:      script,
+		WhisperModel: "ggml-missing.bin",
+		ModelDirs:    []string{modelsDir},
+	})
+	if err == nil {
+		t.Fatal("missing model accepted")
+	}
+	if !strings.Contains(err.Error(), "ggml-missing.bin") || !strings.Contains(err.Error(), modelsDir) {
+		t.Errorf("error hides the search path: %v", err)
+	}
+}
+
+func TestResolveWhisperModel(t *testing.T) {
+	modelsDir := t.TempDir()
+	modelPath := filepath.Join(modelsDir, "ggml-test.bin")
+	if err := os.WriteFile(modelPath, []byte("ggml"), 0o600); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+
+	t.Run("bare name found in later dir", func(t *testing.T) {
+		got, err := resolveWhisperModel("ggml-test.bin", []string{t.TempDir(), modelsDir})
+		if err != nil {
+			t.Fatalf("resolveWhisperModel: %v", err)
+		}
+		if got != modelPath {
+			t.Errorf("got %q, want %q", got, modelPath)
+		}
+	})
+
+	t.Run("path passes through", func(t *testing.T) {
+		for _, want := range []string{"/models/ggml-base.bin", "models/ggml-base.bin"} {
+			got, err := resolveWhisperModel(want, []string{modelsDir})
+			if err != nil {
+				t.Fatalf("resolveWhisperModel(%q): %v", want, err)
+			}
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("tilde expands", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		want := filepath.Join(home, "models", "ggml-test.bin")
+		got, err := resolveWhisperModel("~/models/ggml-test.bin", nil)
+		if err != nil {
+			t.Fatalf("resolveWhisperModel: %v", err)
+		}
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("missing name names the directory", func(t *testing.T) {
+		_, err := resolveWhisperModel("ggml-missing.bin", []string{modelsDir})
+		if err == nil {
+			t.Fatal("missing name accepted")
+		}
+		if !strings.Contains(err.Error(), "ggml-missing.bin") || !strings.Contains(err.Error(), modelsDir) {
+			t.Errorf("error hides the search path: %v", err)
+		}
+	})
+
+	t.Run("empty model rejected", func(t *testing.T) {
+		if _, err := resolveWhisperModel("  ", []string{modelsDir}); err == nil {
+			t.Fatal("empty model accepted")
+		}
+	})
+
+	t.Run("bare name without dirs needs full path", func(t *testing.T) {
+		_, err := resolveWhisperModel("ggml-test.bin", nil)
+		if err == nil {
+			t.Fatal("bare name accepted without search dirs")
+		}
+		if !strings.Contains(err.Error(), "完整文件路径") {
+			t.Errorf("error hides the fix: %v", err)
+		}
+	})
+}

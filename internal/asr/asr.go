@@ -32,8 +32,12 @@ type Options struct {
 	// Whisper names the local CLI; "" searches whisper-cli, then whisper.
 	Whisper string
 	// WhisperModel is a whisper.cpp ggml model file, or a model name for
-	// OpenAI's whisper CLI; "" lets the CLI pick its default.
+	// OpenAI's whisper CLI; "" lets the CLI pick its default. A bare ggml
+	// file name is searched in ModelDirs and expanded to an absolute path.
 	WhisperModel string
+	// ModelDirs holds the directories searched for a bare ggml model file
+	// name, such as the app's <user data>/models.
+	ModelDirs []string
 	// Language is passed to the recognizer; "" means "zh".
 	Language string
 }
@@ -102,9 +106,9 @@ func recognizeLocal(ctx context.Context, audio []byte, opts Options, language st
 	)
 	cpp := isWhisperCPP(bin)
 	if cpp {
-		model := strings.TrimSpace(opts.WhisperModel)
-		if model == "" {
-			return "", errors.New("本地 whisper 需要指定 ggml 模型文件")
+		model, err := resolveWhisperModel(opts.WhisperModel, opts.ModelDirs)
+		if err != nil {
+			return "", err
 		}
 		args = []string{"-m", model, "-f", wavPath, "-l", language, "-nt", "-otxt"}
 		out = wavPath + ".txt"
@@ -141,6 +145,46 @@ func recognizeLocal(ctx context.Context, audio []byte, opts Options, language st
 		return "", errors.New("本地 whisper 没有返回文本")
 	}
 	return text, nil
+}
+
+// resolveWhisperModel turns the configured whisper.cpp model into a file
+// path. A bare file name is searched in the given directories and expanded to
+// an absolute path; anything with a path separator is used as configured,
+// with a leading "~" expanded against the user's home directory.
+func resolveWhisperModel(model string, dirs []string) (string, error) {
+	model = expandHome(strings.TrimSpace(model))
+	if model == "" {
+		return "", errors.New("本地 whisper 需要指定 ggml 模型文件")
+	}
+	if strings.ContainsAny(model, `/\`) {
+		return model, nil
+	}
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, model)
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate, nil
+		}
+	}
+	if len(dirs) == 0 {
+		return "", fmt.Errorf("本地 whisper 模型 %s 需要填完整文件路径（未配置模型查找目录）", model)
+	}
+	return "", fmt.Errorf("本地 whisper 模型文件不存在: %s（已在 %s 下查找）", model, strings.Join(dirs, "、"))
+}
+
+// expandHome resolves a leading "~" or "~/" against the user's home
+// directory; the CLI is exec'd without a shell, which would not expand it.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, `~\`) {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // lookWhisper resolves the local CLI: an explicit path wins, otherwise

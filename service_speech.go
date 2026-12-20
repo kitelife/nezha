@@ -175,6 +175,16 @@ func speechTTS() *tts.Manager {
 	return speechManager
 }
 
+// whisperModelDirs is where a bare whisper model file name is searched: the
+// models directory under the user data directory.
+func whisperModelDirs() []string {
+	base, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return nil
+	}
+	return []string{filepath.Join(base, "models")}
+}
+
 // speechSession is one Speak call driving the global player.
 type speechSession struct {
 	stop     chan struct{}
@@ -752,6 +762,7 @@ func (Speech) Recognize(ctx context.Context, audio string, language string) (Spe
 		Model:        speech.RecognizeModel,
 		Whisper:      speech.WhisperCommand,
 		WhisperModel: speech.WhisperModel,
+		ModelDirs:    whisperModelDirs(),
 		Language:     language,
 	})
 	if err != nil {

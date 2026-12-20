@@ -532,13 +532,13 @@ export default function SettingsPage({ active, themeMode, onThemeModeChange, onC
                 label="本地 Whisper 模型（可选）"
                 value={data.speech.whisper_model}
                 onChange={(event) => updateSpeech({ whisper_model: event.currentTarget.value })}
-                placeholder="whisper-cli 填 ggml 模型文件路径；whisper 填模型名（默认 base）"
+                placeholder="whisper-cli 填 ggml 文件名（自动在 ~/.x-nezha/models 下找）或完整路径；whisper 填模型名（默认 base）"
               />
             </div>
           </div>
           <p className="section-note">
             首次点击麦克风时 macOS 会请求麦克风权限；需重新构建应用以写入麦克风用途说明。本地 whisper.cpp
-            可用 brew install whisper-cpp 安装，模型文件需自行下载。
+            可用 brew install whisper-cpp 安装，模型文件需自行下载；放到 ~/.x-nezha/models 后上方填文件名即可。
           </p>
         </section>
       </div>

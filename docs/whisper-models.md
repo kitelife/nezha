@@ -30,7 +30,7 @@ curl -L -o ~/.x-nezha/models/ggml-large-v3-turbo-q5_0.bin \
 ## 在设置页填写（设置 → 语音搜索识别）
 
 - **本地 Whisper 命令**：留空自动查找 `whisper-cli`；也可填 `/opt/homebrew/bin/whisper-cli` 等绝对路径，或设置环境变量 `NEZHA_WHISPER`。
-- **本地 Whisper 模型**：`/Users/<你>/.x-nezha/models/ggml-large-v3-turbo-q5_0.bin`。
+- **本地 Whisper 模型**：填 `ggml-large-v3-turbo-q5_0.bin` 即可，程序自动在 `~/.x-nezha/models/` 下查找并拼出绝对路径；也可填完整路径（支持 `~` 开头），如 `/Users/<你>/.x-nezha/models/ggml-large-v3-turbo-q5_0.bin`。
   使用 `whisper-cli` 时必填：程序以 `-m <模型文件> -f speech.wav -l zh -nt -otxt` 调用。
 
 ## 使用 OpenAI `whisper` 命令行时
@@ -39,6 +39,6 @@ curl -L -o ~/.x-nezha/models/ggml-large-v3-turbo-q5_0.bin \
 
 ## 其他说明
 
-- 可替换为社区中文微调版（如 Belle 系列的 ggml 文件）：只要是与 Whisper 架构兼容的 ggml 模型文件，程序按同一方式调用，直接在设置里换路径即可。
+- 可替换为社区中文微调版（如 Belle 系列的 ggml 文件）：只要是与 Whisper 架构兼容的 ggml 模型文件，程序按同一方式调用，直接在设置里换文件名或路径即可。
 - 程序固定向 whisper 传 `-l zh`（中文），无需额外设置语言。
 - 若已配置支持 `/v1/audio/transcriptions` 的 openai 风格云端模型、DeepSeek（走 `/v1/tools/asr`，自动识别语种）或 Xiaomi MiMo 服务（默认模型 `mimo-v2.5-asr`，走 chat 接口的 input_audio 格式），本地模型只在云端失败时才被调用，不必追求最大模型。

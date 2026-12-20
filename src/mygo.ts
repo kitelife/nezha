@@ -191,7 +191,8 @@ export interface SpeechSettings {
   whisper_command: string;
   /**
    * WhisperModel is a whisper.cpp ggml model file, or a model name for
-   * OpenAI's whisper CLI; "" lets the CLI pick its default.
+   * OpenAI's whisper CLI; "" lets the CLI pick its default. A bare ggml
+   * file name is searched in the user data models directory.
    */
   whisper_model: string;
 }
