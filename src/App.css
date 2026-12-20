@@ -1118,7 +1118,7 @@ body {
 
 /* Wider than the default dialog so the two filters and result excerpts fit. */
 .classics-search-dialog.classics-search-dialog {
-  width: min(calc(100vw - var(--space-8)), 720px);
+  width: min(calc(100vw - var(--space-8)), 920px);
 }
 
 /* A tighter title bar leaves more room for results in the search dialog. */
