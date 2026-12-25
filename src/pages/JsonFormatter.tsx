@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Code, Copy } from "lucide-react";
+import { useState, type ClipboardEvent } from "react";
+import { Code, Copy, Eraser } from "lucide-react";
 
 import { Desktop } from "../mygo";
 import { errorMessage } from "../lib/errors";
@@ -8,7 +8,26 @@ import { PageHeader } from "../components/ui";
 import { Button } from "../components/arc/button/button";
 import { Textarea } from "../components/arc/textarea/textarea";
 
-function formatJson(input: string): string {
+function isWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\n" || ch === "\r" || ch === "\t";
+}
+
+function nextNonWhitespace(text: string, from: number): string {
+  for (let i = from; i < text.length; i++) {
+    if (!isWhitespace(text[i])) return text[i];
+  }
+  return "";
+}
+
+function lastNonWhitespace(text: string): string {
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (!isWhitespace(text[i])) return text[i];
+  }
+  return "";
+}
+
+function formatJson(raw: string): string {
+  const input = raw.replace(/^\uFEFF/, "");
   JSON.parse(input);
 
   const indent = "  ";
@@ -45,16 +64,25 @@ function formatJson(input: string): string {
 
     switch (ch) {
       case "{":
-      case "[":
+      case "[": {
+        const close = ch === "{" ? "}" : "]";
         result += ch;
         level++;
-        result += "\n" + indent.repeat(level);
+        if (nextNonWhitespace(input, i + 1) !== close) {
+          result += "\n" + indent.repeat(level);
+        }
         break;
+      }
       case "}":
-      case "]":
+      case "]": {
+        const open = ch === "}" ? "{" : "[";
         level--;
-        result += "\n" + indent.repeat(level) + ch;
+        if (lastNonWhitespace(result) !== open) {
+          result += "\n" + indent.repeat(level);
+        }
+        result += ch;
         break;
+      }
       case ",":
         result += ch + "\n" + indent.repeat(level);
         break;
@@ -117,9 +145,31 @@ function JsonFormatter() {
     }
   };
 
+  const onClear = () => {
+    setInput("");
+    setOutput("");
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text");
+    if (!pasted) return;
+    const el = event.currentTarget;
+    const start = el.selectionStart ?? input.length;
+    const end = el.selectionEnd ?? input.length;
+    const next = input.slice(0, start) + pasted + input.slice(end);
+    try {
+      const formatted = formatJson(next);
+      event.preventDefault();
+      setInput(next);
+      setOutput(formatted);
+    } catch {
+      setOutput("");
+    }
+  };
+
   return (
     <div className="page">
-      <PageHeader title="JSON 格式化" hint="校验并美化 JSON，支持复制格式化结果。">
+      <PageHeader title="JSON 格式化" hint="校验并美化 JSON，支持复制与清空。">
         <Button onClick={onFormat}>
           <Code size={16} />
           格式化
@@ -136,8 +186,13 @@ function JsonFormatter() {
               className="mono"
               label="JSON 输入"
               value={input}
-              onChange={(event) => setInput(event.currentTarget.value)}
-              placeholder='输入 JSON 字符串，例如：{"name":"foo","value":3.14}'
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setInput(value);
+                if (!value.trim()) setOutput("");
+              }}
+              onPaste={onPaste}
+              placeholder='输入 JSON 字符串，例如：{"name":"foo","value":3.14} 或 [{"id":1},{"id":2}]'
               spellCheck={false}
             />
           </div>
@@ -146,10 +201,16 @@ function JsonFormatter() {
         <section className="json-pane">
           <div className="json-pane-head">
             <h2>结果</h2>
-            <Button variant="secondary" size="sm" onClick={onCopy} disabled={!output}>
-              <Copy size={15} />
-              复制
-            </Button>
+            <div className="json-pane-actions">
+              <Button variant="secondary" size="sm" onClick={onClear} disabled={!input && !output}>
+                <Eraser size={15} />
+                清空
+              </Button>
+              <Button variant="secondary" size="sm" onClick={onCopy} disabled={!output}>
+                <Copy size={15} />
+                复制
+              </Button>
+            </div>
           </div>
           {output ? (
             <pre className="json-output mono" dangerouslySetInnerHTML={{ __html: highlightJson(output) }} />
