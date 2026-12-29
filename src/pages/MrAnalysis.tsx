@@ -3,20 +3,24 @@ import {
   ArrowLeft,
   FolderOpen,
   GitPullRequest,
+  Pencil,
   Play,
+  Plus,
   RefreshCw,
   Square,
   Trash2,
 } from "lucide-react";
 
 import { Desktop, Files, MR, events } from "../mygo";
-import type { Task } from "../mygo";
+import type { Project, Task } from "../mygo";
 import { errorMessage } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { useToast } from "../components/Toast";
 import { Banner, PageHeader } from "../components/ui";
 import { Button } from "../components/arc/button/button";
+import { Dialog, DialogContent } from "../components/arc/dialog/dialog";
 import { Input } from "../components/arc/input/input";
+import { Select } from "../components/arc/select/select";
 import { EmptyState } from "../components/arc/empty-state/empty-state";
 import { Progress } from "../components/arc/progress/progress";
 
@@ -149,7 +153,13 @@ function TaskDetail({ task }: { task: Task }) {
 
 function MrAnalysis() {
   const toast = useToast();
-  const [repoPath, setRepoPath] = useState("");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [editingProjectId, setEditingProjectId] = useState<number | null>(null);
+  const [projectNameInput, setProjectNameInput] = useState("");
+  const [projectPathInput, setProjectPathInput] = useState("");
+  const [savingProject, setSavingProject] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
   const [baseBranch, setBaseBranch] = useState("master");
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -158,7 +168,18 @@ function MrAnalysis() {
   const [reportTask, setReportTask] = useState<Task | null>(null);
 
   const selected = tasks.find((task) => task.id === selectedId) ?? null;
+  const selectedProject = projects.find((project) => project.id === projectId) ?? null;
   const busy = tasks.some((task) => task.status === "running" || task.status === "pending");
+
+  const loadProjects = async () => {
+    try {
+      const list = await MR.listProjects();
+      setProjects(list);
+      setProjectId((prev) => (prev !== null && list.some((project) => project.id === prev) ? prev : list[0]?.id ?? null));
+    } catch (e) {
+      toast.show("error", `加载项目失败：${errorMessage(e)}`);
+    }
+  };
 
   const load = async () => {
     try {
@@ -179,6 +200,7 @@ function MrAnalysis() {
 
   useEffect(() => {
     void load();
+    void loadProjects();
     const off = events.mrProgress.on((task) => {
       setTasks((prev) => upsert(prev, task));
       setReportTask((prev) => (prev && prev.id === task.id ? { ...prev, ...task } : prev));
@@ -188,18 +210,79 @@ function MrAnalysis() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const pickRepo = async () => {
+  const pickProjectPath = async () => {
     try {
       const selectedPath = await Files.pickFolder();
-      if (selectedPath) setRepoPath(selectedPath);
+      if (selectedPath) setProjectPathInput(selectedPath);
     } catch (e) {
       toast.show("error", `选择目录失败：${errorMessage(e)}`);
     }
   };
 
-  const start = async () => {
-    if (!repoPath.trim()) {
+  const resetProjectForm = () => {
+    setEditingProjectId(null);
+    setProjectNameInput("");
+    setProjectPathInput("");
+  };
+
+  const editProject = (project: Project) => {
+    setEditingProjectId(project.id);
+    setProjectNameInput(project.name);
+    setProjectPathInput(project.repo_path);
+  };
+
+  const saveProject = async () => {
+    if (!projectNameInput.trim()) {
+      toast.show("warning", "请填写项目名称");
+      return;
+    }
+    if (!projectPathInput.trim()) {
       toast.show("warning", "请选择代码库目录");
+      return;
+    }
+    setSavingProject(true);
+    try {
+      const saved =
+        editingProjectId === null
+          ? await MR.createProject({ id: 0, name: projectNameInput.trim(), repo_path: projectPathInput.trim(), created_at: "", updated_at: "" })
+          : await MR.updateProject({
+              id: editingProjectId,
+              name: projectNameInput.trim(),
+              repo_path: projectPathInput.trim(),
+              created_at: "",
+              updated_at: "",
+            });
+      setProjects((prev) => {
+        const next = prev.some((project) => project.id === saved.id)
+          ? prev.map((project) => (project.id === saved.id ? saved : project))
+          : [...prev, saved];
+        return next.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+      });
+      setProjectId(saved.id);
+      resetProjectForm();
+      toast.show("success", editingProjectId === null ? "项目已添加" : "项目已更新");
+    } catch (e) {
+      toast.show("error", `${editingProjectId === null ? "添加" : "更新"}项目失败：${errorMessage(e)}`);
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const removeProject = async (project: Project) => {
+    try {
+      await MR.deleteProject(project.id);
+      setProjects((prev) => prev.filter((item) => item.id !== project.id));
+      setProjectId((prev) => (prev === project.id ? null : prev));
+      if (editingProjectId === project.id) resetProjectForm();
+      toast.show("success", "项目已删除");
+    } catch (e) {
+      toast.show("error", `删除项目失败：${errorMessage(e)}`);
+    }
+  };
+
+  const start = async () => {
+    if (!selectedProject) {
+      toast.show("warning", "请先选择项目，可在「项目管理」中添加");
       return;
     }
     if (!targetBranch.trim()) {
@@ -209,13 +292,12 @@ function MrAnalysis() {
     setRunning(true);
     try {
       const task = await MR.start({
-        repo_path: repoPath.trim(),
+        repo_path: selectedProject.repo_path,
         target_branch: targetBranch.trim(),
         base_branch: baseBranch.trim() || "master",
       });
       setTasks((prev) => upsert(prev, task));
       setSelectedId(task.id);
-      setRepoPath("");
       setTargetBranch("");
       setBaseBranch("master");
       toast.show("success", busy ? "已加入队列，将按提交顺序分析" : "已开始分析");
@@ -339,18 +421,32 @@ function MrAnalysis() {
 
       <section className="card">
         <div className="mr-repo-row">
-          <Input
-            label="代码库目录"
-            value={repoPath}
-            onChange={(event) => setRepoPath(event.currentTarget.value)}
-            placeholder="/path/to/repo"
+          <Select
+            label="项目"
+            placeholder={projects.length === 0 ? "暂无项目" : "选择项目"}
+            options={projects.map((project) => ({ value: String(project.id), label: project.name }))}
+            value={selectedProject ? String(selectedProject.id) : ""}
+            onValueChange={(value) => setProjectId(Number(value))}
+            disabled={projects.length === 0}
           />
-          <Button variant="secondary" onClick={pickRepo}>
-            <FolderOpen size={16} />
-            选择目录
+          <Button
+            variant="secondary"
+            onClick={() => {
+              resetProjectForm();
+              setProjectsOpen(true);
+            }}
+          >
+            <Pencil size={16} />
+            项目管理
           </Button>
         </div>
-        <p className="section-note">选择本地 git 仓库，分析在独立 worktree 中进行，不会改动当前工作区。</p>
+        {selectedProject ? (
+          <p className="section-note" title={selectedProject.repo_path}>
+            代码库目录：{selectedProject.repo_path}
+          </p>
+        ) : (
+          <p className="section-note">还没有项目，请点击「项目管理」添加代码库目录；分析在独立 worktree 中进行，不会改动当前工作区。</p>
+        )}
         <div className="grid grid-2">
           <Input
             label="目标分支"
@@ -464,7 +560,7 @@ function MrAnalysis() {
         {tasks.length === 0 ? (
           <EmptyState
             title="暂无分析任务"
-            description="选择代码库和分支后，开始第一次 MR 分析。"
+            description="选择项目和分支后，开始第一次 MR 分析。"
             icon={<GitPullRequest size={22} strokeWidth={1.75} />}
           />
         ) : (
@@ -517,6 +613,83 @@ function MrAnalysis() {
           </div>
         )}
       </section>
+
+      <Dialog open={projectsOpen} onOpenChange={setProjectsOpen}>
+        <DialogContent
+          className="mr-project-dialog"
+          title="项目管理"
+          description="保存常用代码库，开始分析时直接选择项目即可，无需每次手动选择目录。"
+        >
+          <div className="mr-project-manager">
+            {projects.length === 0 ? (
+              <p className="muted">还没有项目，请填写名称并选择代码库目录后添加。</p>
+            ) : (
+              <div className="mr-project-list">
+                {projects.map((project) => (
+                  <div
+                    key={project.id}
+                    className="mr-project-row"
+                    data-active={project.id === editingProjectId ? "" : undefined}
+                  >
+                    <div className="mr-project-info">
+                      <strong>{project.name}</strong>
+                      <span className="muted" title={project.repo_path}>
+                        {project.repo_path}
+                      </span>
+                    </div>
+                    <div className="mr-history-actions">
+                      <Button size="sm" variant="ghost" aria-label={`编辑项目 ${project.name}`} onClick={() => editProject(project)}>
+                        <Pencil size={14} />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`删除项目 ${project.name}`}
+                        onClick={() => removeProject(project)}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mr-project-form">
+              <h3>{editingProjectId === null ? "新增项目" : "编辑项目"}</h3>
+              <Input
+                label="项目名称"
+                value={projectNameInput}
+                onChange={(event) => setProjectNameInput(event.currentTarget.value)}
+                placeholder="例如：Nezha"
+              />
+              <div className="mr-repo-row">
+                <Input
+                  label="代码库目录"
+                  value={projectPathInput}
+                  onChange={(event) => setProjectPathInput(event.currentTarget.value)}
+                  placeholder="/path/to/repo"
+                />
+                <Button variant="secondary" onClick={pickProjectPath}>
+                  <FolderOpen size={16} />
+                  选择目录
+                </Button>
+              </div>
+              <div className="row row-end">
+                {editingProjectId !== null ? (
+                  <Button variant="ghost" onClick={resetProjectForm}>
+                    取消编辑
+                  </Button>
+                ) : null}
+                <Button loading={savingProject} onClick={saveProject}>
+                  <Plus size={16} />
+                  {editingProjectId === null ? "添加项目" : "保存修改"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

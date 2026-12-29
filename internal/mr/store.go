@@ -55,6 +55,16 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("创建索引失败: %w", err)
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mr_projects (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		repo_path TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("创建项目表失败: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -169,6 +179,81 @@ func (s *Store) RecoverInterrupted(message string) (int64, error) {
 		return 0, fmt.Errorf("恢复中断任务失败: %w", err)
 	}
 	return result.RowsAffected()
+}
+
+// ListProjects returns all saved projects ordered by name.
+func (s *Store) ListProjects() ([]Project, error) {
+	rows, err := s.db.Query(`SELECT id, name, repo_path, created_at, updated_at
+		FROM mr_projects ORDER BY name COLLATE NOCASE, id`)
+	if err != nil {
+		return nil, fmt.Errorf("查询项目失败: %w", err)
+	}
+	defer rows.Close()
+
+	projects := []Project{}
+	for rows.Next() {
+		var project Project
+		if err := rows.Scan(&project.ID, &project.Name, &project.RepoPath, &project.CreatedAt, &project.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("读取项目失败: %w", err)
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("查询项目失败: %w", err)
+	}
+	return projects, nil
+}
+
+// GetProject returns one project by id.
+func (s *Store) GetProject(id int64) (Project, error) {
+	var project Project
+	err := s.db.QueryRow(`SELECT id, name, repo_path, created_at, updated_at
+		FROM mr_projects WHERE id = ?`, id).Scan(
+		&project.ID, &project.Name, &project.RepoPath, &project.CreatedAt, &project.UpdatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return Project{}, fmt.Errorf("未找到该项目")
+		}
+		return Project{}, fmt.Errorf("读取项目失败: %w", err)
+	}
+	return project, nil
+}
+
+// CreateProject inserts a project and returns its id.
+func (s *Store) CreateProject(project Project) (int64, error) {
+	now := time.Now().Format(time.RFC3339)
+	result, err := s.db.Exec(`INSERT INTO mr_projects (name, repo_path, created_at, updated_at)
+		VALUES (?, ?, ?, ?)`, project.Name, project.RepoPath, now, now)
+	if err != nil {
+		return 0, fmt.Errorf("保存项目失败: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("读取项目 ID 失败: %w", err)
+	}
+	return id, nil
+}
+
+// UpdateProject saves the name and repository path of an existing project.
+func (s *Store) UpdateProject(project Project) error {
+	result, err := s.db.Exec(`UPDATE mr_projects SET name = ?, repo_path = ?, updated_at = ?
+		WHERE id = ?`, project.Name, project.RepoPath, time.Now().Format(time.RFC3339), project.ID)
+	if err != nil {
+		return fmt.Errorf("更新项目失败: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err == nil && affected == 0 {
+		return fmt.Errorf("未找到该项目")
+	}
+	return nil
+}
+
+// DeleteProject removes a saved project.
+func (s *Store) DeleteProject(id int64) error {
+	if _, err := s.db.Exec("DELETE FROM mr_projects WHERE id = ?", id); err != nil {
+		return fmt.Errorf("删除项目失败: %w", err)
+	}
+	return nil
 }
 
 type scanner interface {

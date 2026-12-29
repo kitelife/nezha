@@ -105,6 +105,18 @@ export interface Message {
   content: string;
 }
 
+/**
+ * Project is a saved repository entry so a review can be started by picking a
+ * project instead of browsing for its directory each time.
+ */
+export interface Project {
+  id: number;
+  name: string;
+  repo_path: string;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Request is what the page submits. */
 export interface Request {
   repo_path: string;
@@ -438,12 +450,21 @@ export const Classics = {
 export const MR = {
   /** Cancel stops a running task, or drops a queued one immediately. */
   cancel: bind<[number], void>("MR.Cancel", (id: number) => [id]),
+  /** CreateProject validates and saves a new project. */
+  createProject: bind<[Project], Project>("MR.CreateProject", (project: Project) => [project]),
   /** Delete removes a finished task, its worktree and its files. */
   delete: bind<[number], void>("MR.Delete", (id: number) => [id]),
+  /** DeleteProject removes a saved project. Existing tasks keep their snapshot. */
+  deleteProject: bind<[number], void>("MR.DeleteProject", (id: number) => [id]),
   /** Get returns one task with its report and activity log. */
   get: bind<[number], Task>("MR.Get", (id: number) => [id]),
   /** List returns recent tasks, newest first. */
   list: bind<[], Task[]>("MR.List", () => []),
+  /**
+   * ListProjects returns the saved projects so a review can be started from a
+   * project instead of picking its repository directory each time.
+   */
+  listProjects: bind<[], Project[]>("MR.ListProjects", () => []),
   /** OpenWorkspace opens the task's worktree in the system file manager. */
   openWorkspace: bind<[number], void>("MR.OpenWorkspace", (id: number) => [id]),
   /**
@@ -451,6 +472,8 @@ export const MR = {
    * run one at a time in submission order; Start itself does not wait.
    */
   start: bind<[Request], Task>("MR.Start", (request: Request) => [request]),
+  /** UpdateProject validates and saves edits to an existing project. */
+  updateProject: bind<[Project], Project>("MR.UpdateProject", (project: Project) => [project]),
 } as const;
 
 /**

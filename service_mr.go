@@ -90,6 +90,80 @@ func getMRManager() (*mrManager, error) {
 	return mrMgr, mrErr
 }
 
+// ListProjects returns the saved projects so a review can be started from a
+// project instead of picking its repository directory each time.
+func (MR) ListProjects() ([]mr.Project, error) {
+	manager, err := getMRManager()
+	if err != nil {
+		return nil, err
+	}
+	return manager.store.ListProjects()
+}
+
+// CreateProject validates and saves a new project.
+func (MR) CreateProject(project mr.Project) (mr.Project, error) {
+	manager, err := getMRManager()
+	if err != nil {
+		return mr.Project{}, err
+	}
+	project, err = mr.NormalizeProject(project)
+	if err != nil {
+		return mr.Project{}, err
+	}
+	if err := ensureProjectNameFree(manager, project, 0); err != nil {
+		return mr.Project{}, err
+	}
+	id, err := manager.store.CreateProject(project)
+	if err != nil {
+		return mr.Project{}, err
+	}
+	return manager.store.GetProject(id)
+}
+
+// UpdateProject validates and saves edits to an existing project.
+func (MR) UpdateProject(project mr.Project) (mr.Project, error) {
+	manager, err := getMRManager()
+	if err != nil {
+		return mr.Project{}, err
+	}
+	if _, err := manager.store.GetProject(project.ID); err != nil {
+		return mr.Project{}, err
+	}
+	project, err = mr.NormalizeProject(project)
+	if err != nil {
+		return mr.Project{}, err
+	}
+	if err := ensureProjectNameFree(manager, project, project.ID); err != nil {
+		return mr.Project{}, err
+	}
+	if err := manager.store.UpdateProject(project); err != nil {
+		return mr.Project{}, err
+	}
+	return manager.store.GetProject(project.ID)
+}
+
+// DeleteProject removes a saved project. Existing tasks keep their snapshot.
+func (MR) DeleteProject(id int64) error {
+	manager, err := getMRManager()
+	if err != nil {
+		return err
+	}
+	return manager.store.DeleteProject(id)
+}
+
+func ensureProjectNameFree(manager *mrManager, project mr.Project, selfID int64) error {
+	projects, err := manager.store.ListProjects()
+	if err != nil {
+		return err
+	}
+	for _, existing := range projects {
+		if existing.ID != selfID && strings.EqualFold(existing.Name, project.Name) {
+			return fmt.Errorf("已存在同名项目: %s", project.Name)
+		}
+	}
+	return nil
+}
+
 // Start validates the request, records a pending task and enqueues it. Tasks
 // run one at a time in submission order; Start itself does not wait.
 func (MR) Start(ctx context.Context, request mr.Request) (mr.Task, error) {
