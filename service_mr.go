@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/xiayf/nezha/internal/logoscode"
+	"github.com/xiayf/nezha/internal/agentcli"
 	"github.com/xiayf/nezha/internal/mr"
 )
 
@@ -35,16 +35,15 @@ const (
 type mrRun struct {
 	task          mr.Task
 	request       mr.Request
-	engine        LogoscodeSettings
+	engine        AgentCLISettings
 	cancel        context.CancelFunc
 	lastBroadcast time.Time
 	lastPersist   time.Time
 }
 
 type mrManager struct {
-	store       *mr.Store
-	dir         string
-	agentConfig string
+	store *mr.Store
+	dir   string
 
 	mu     sync.Mutex
 	runs   map[int64]*mrRun
@@ -75,16 +74,10 @@ func getMRManager() (*mrManager, error) {
 		} else if count > 0 {
 			log.Printf("mr: 将 %d 个中断任务标记为失败", count)
 		}
-		agentConfig := filepath.Join(dir, "mr", "review-agent.json")
-		if err := mr.WriteReviewAgentConfig(agentConfig); err != nil {
-			mrErr = fmt.Errorf("写入只读评审配置失败: %w", err)
-			return
-		}
 		mrMgr = &mrManager{
-			store:       store,
-			dir:         filepath.Join(dir, "mr"),
-			agentConfig: agentConfig,
-			runs:        map[int64]*mrRun{},
+			store: store,
+			dir:   filepath.Join(dir, "mr"),
+			runs:  map[int64]*mrRun{},
 		}
 	})
 	return mrMgr, mrErr
@@ -179,8 +172,8 @@ func (MR) Start(ctx context.Context, request mr.Request) (mr.Task, error) {
 	if err != nil {
 		return mr.Task{}, err
 	}
-	engine := settings.AI.Logoscode
-	if _, err := logoscode.Resolve(engine.Command); err != nil {
+	engine := settings.AI.AgentCLI
+	if _, err := agentcli.Resolve(engine.Command); err != nil {
 		return mr.Task{}, err
 	}
 
@@ -297,7 +290,7 @@ const (
 	updateFinal
 )
 
-func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engine LogoscodeSettings) {
+func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engine AgentCLISettings) {
 	started := time.Now()
 	defer m.finish(id, started)
 	defer func() {
@@ -388,21 +381,23 @@ func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engin
 		Files:            diff.Files,
 		Commits:          diff.Commits,
 		CommitsTruncated: diff.CommitsTruncated,
-		DiffFile:         filepath.Base(patchPath),
+		DiffFile:         mr.ReviewDiffFile,
 		PatchAttached:    diff.Patch != "",
 		Truncated:        diff.Truncated,
 	})
 	m.stage(id, mr.StageReviewing, 40, "AI 评审中…")
 	filter := mr.NewReportFilter()
+	reviewPatch := ""
+	if diff.Patch != "" {
+		reviewPatch = patchPath
+	}
 	err = mr.Review(ctx, mr.ReviewConfig{
-		Command:     engine.Command,
-		Model:       engine.Model,
-		ExtraArgs:   engine.ExtraArgs,
-		Worktree:    worktree,
-		Title:       fmt.Sprintf("MR 分析 #%d %s→%s", id, request.TargetBranch, request.BaseBranch),
-		PatchPath:   patchPath,
-		AgentConfig: m.agentConfig,
-		Prompt:      prompt,
+		Command:   engine.Command,
+		Model:     engine.Model,
+		ExtraArgs: engine.ExtraArgs,
+		Worktree:  worktree,
+		PatchPath: reviewPatch,
+		Prompt:    prompt,
 		OnText: func(delta string) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -412,7 +407,7 @@ func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engin
 			}
 			return nil
 		},
-		OnTool: func(tool logoscode.Tool) {
+		OnTool: func(tool agentcli.Tool) {
 			m.logf(id, "%s", describeTool(tool))
 		},
 	})
@@ -426,7 +421,7 @@ func (m *mrManager) run(ctx context.Context, id int64, request mr.Request, engin
 
 	if task, ok := m.snapshot(id); ok {
 		if strings.TrimSpace(task.Report) == "" {
-			m.fail(id, fmt.Errorf("logoscode 未返回报告内容"))
+			m.fail(id, fmt.Errorf("Agent CLI 未返回报告内容"))
 			return
 		}
 		if err := writeFile(filepath.Join(m.taskDir(id), "report.md"), task.Report); err != nil {
@@ -585,7 +580,7 @@ func (m *mrManager) update(id int64, fn func(*mr.Task), kind updateKind) {
 	}
 }
 
-func (m *mrManager) enqueue(task mr.Task, request mr.Request, engine LogoscodeSettings) {
+func (m *mrManager) enqueue(task mr.Task, request mr.Request, engine AgentCLISettings) {
 	m.mu.Lock()
 	m.runs[task.ID] = &mrRun{task: task, request: request, engine: engine}
 	m.queue = append(m.queue, task.ID)
@@ -686,7 +681,7 @@ func (m *mrManager) worktreePath(id int64) string {
 	return filepath.Join(m.taskDir(id), "worktree")
 }
 
-func describeTool(tool logoscode.Tool) string {
+func describeTool(tool agentcli.Tool) string {
 	verb := "调用工具"
 	switch tool.Name {
 	case "read":

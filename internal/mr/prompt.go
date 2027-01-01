@@ -63,12 +63,12 @@ func ReviewPrompt(in ReviewInput) string {
 
 	if in.PatchAttached {
 		if in.DiffFile != "" {
-			fmt.Fprintf(&b, "- 本次变更的 diff 已作为附件提供（文件名：`%s`），请先完整读取附件\n", in.DiffFile)
+			fmt.Fprintf(&b, "- 本次变更的 diff 已放在工作区根目录（文件名：`%s`），请先完整读取\n", in.DiffFile)
 		} else {
-			b.WriteString("- 本次变更的 diff 已作为附件提供，请先完整读取附件\n")
+			b.WriteString("- 本次变更的 diff 已放在工作区根目录，请先完整读取\n")
 		}
 	} else {
-		b.WriteString("- 未附带 diff 附件（变更过大或为空）；请按下面的变更文件清单，用只读工具逐个查看\n")
+		b.WriteString("- 未提供 diff 文件（变更过大或为空）；请按下面的变更文件清单，用只读工具逐个查看\n")
 	}
 	if in.Truncated {
 		b.WriteString("- 附件中的 diff 已被截断，未覆盖的文件请按清单用只读工具查看\n")

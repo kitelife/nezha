@@ -355,16 +355,16 @@ func runAidStep(lib *classics.Library, cfg ai.Config, w classics.Work, step clas
 // describeAIConfig summarizes the active AI route for logs without exposing
 // tokens.
 func describeAIConfig(cfg ai.Config) string {
-	if cfg.Engine == ai.EngineLogoscode {
-		command := cfg.Logoscode.Command
+	if cfg.Engine == ai.EngineAgentCLI {
+		command := cfg.AgentCLI.Command
 		if command == "" {
-			command = "自动查找"
+			command = "未填写"
 		}
-		model := cfg.Logoscode.Model
+		model := cfg.AgentCLI.Model
 		if model == "" {
 			model = "默认"
 		}
-		return fmt.Sprintf("logoscode(command=%s, model=%s)", command, model)
+		return fmt.Sprintf("agentcli(command=%s, model=%s)", command, model)
 	}
 	p, err := cfg.Active()
 	if err != nil {
@@ -398,10 +398,10 @@ func loadClassicsAIConfig() (ai.Config, error) {
 		Engine:      tools.AI.Engine,
 		ActiveIndex: tools.AI.ActiveIndex,
 		Proxy:       tools.AI.Proxy,
-		Logoscode: ai.LogoscodeConfig{
-			Command:   tools.AI.Logoscode.Command,
-			Model:     tools.AI.Logoscode.Model,
-			ExtraArgs: tools.AI.Logoscode.ExtraArgs,
+		AgentCLI: ai.AgentCLIConfig{
+			Command:   tools.AI.AgentCLI.Command,
+			Model:     tools.AI.AgentCLI.Model,
+			ExtraArgs: tools.AI.AgentCLI.ExtraArgs,
 		},
 	}
 	for _, p := range tools.AI.Providers {

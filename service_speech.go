@@ -750,10 +750,10 @@ func (Speech) Recognize(ctx context.Context, audio string, language string) (Spe
 	}
 	speech := normalizeSpeechSettings(tools.Speech)
 
-	// The logoscode engine has no transcription endpoint; leave cfg nil so
+	// The Agent CLI engine has no transcription endpoint; leave cfg nil so
 	// the recognizer goes straight to the local whisper CLI.
 	var cloud *ai.Config
-	if cfg, err := loadClassicsAIConfig(); err == nil && cfg.Engine != ai.EngineLogoscode {
+	if cfg, err := loadClassicsAIConfig(); err == nil && cfg.Engine != ai.EngineAgentCLI {
 		cloud = &cfg
 	}
 

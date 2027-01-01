@@ -2,14 +2,13 @@ package mr
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/xiayf/nezha/internal/logoscode"
+	"github.com/xiayf/nezha/internal/agentcli"
 )
 
 func fakeCLI(t *testing.T, body string) string {
@@ -17,7 +16,7 @@ func fakeCLI(t *testing.T, body string) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
 	}
-	path := filepath.Join(t.TempDir(), "logoscode")
+	path := filepath.Join(t.TempDir(), "agentcli")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatalf("write fake CLI: %v", err)
 	}
@@ -30,7 +29,7 @@ printf '%s\n' '{"type":"text_delta","delta":"# 报告\n"}'
 printf '%s\n' '{"type":"text_delta","delta":"没有发现问题。"}'
 `)
 	var text strings.Builder
-	var tools []logoscode.Tool
+	var tools []agentcli.Tool
 	err := Review(context.Background(), ReviewConfig{
 		Command:  bin,
 		Worktree: t.TempDir(),
@@ -39,7 +38,7 @@ printf '%s\n' '{"type":"text_delta","delta":"没有发现问题。"}'
 			text.WriteString(delta)
 			return nil
 		},
-		OnTool: func(tool logoscode.Tool) {
+		OnTool: func(tool agentcli.Tool) {
 			tools = append(tools, tool)
 		},
 	})
@@ -68,25 +67,22 @@ func TestReviewReportsCLIError(t *testing.T) {
 	}
 }
 
-func TestReviewPassesHeadlessFlags(t *testing.T) {
-	bin := fakeCLI(t, `printf '{"type":"text_delta","delta":"%s|%s"}\n' "$*" "$OPENCODE_CONFIG"
+func TestReviewUsesTemplateAndCopiesDiff(t *testing.T) {
+	bin := fakeCLI(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
 `)
 	patch := filepath.Join(t.TempDir(), "review.diff")
 	if err := os.WriteFile(patch, []byte("diff"), 0o600); err != nil {
 		t.Fatalf("write patch: %v", err)
 	}
-	agentConfig := filepath.Join(t.TempDir(), "review-agent.json")
-	if err := WriteReviewAgentConfig(agentConfig); err != nil {
-		t.Fatalf("write agent config: %v", err)
-	}
+	worktree := t.TempDir()
 	var args strings.Builder
 	err := Review(context.Background(), ReviewConfig{
-		Command:     bin,
-		Worktree:    t.TempDir(),
-		PatchPath:   patch,
-		AgentConfig: agentConfig,
-		Title:       "MR 分析 #1",
-		Prompt:      "review",
+		Command:   bin,
+		Model:     "gpt-5",
+		ExtraArgs: "--model {model} -p {prompt}",
+		Worktree:  worktree,
+		PatchPath: patch,
+		Prompt:    "review",
 		OnText: func(delta string) error {
 			args.WriteString(delta)
 			return nil
@@ -95,52 +91,15 @@ func TestReviewPassesHeadlessFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review: %v", err)
 	}
-	for _, want := range []string{"--dangerously-skip-permissions", "--pure", "--agent", ReviewAgentName, "--dir", "--title", "--file=" + patch, "--", "review", agentConfig} {
-		if !strings.Contains(args.String(), want) {
-			t.Errorf("args miss %q: %s", want, args.String())
-		}
+	if got := args.String(); got != "--model gpt-5 -p review" {
+		t.Errorf("args = %q", got)
 	}
-	// The prompt must stay the final positional argument, not become another
-	// value of an array option such as --file.
-	if !strings.Contains(args.String(), "-- review|") {
-		t.Errorf("prompt is not the last argument: %s", args.String())
-	}
-}
-
-func TestReviewAgentConfigIsValidJSON(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "review-agent.json")
-	if err := WriteReviewAgentConfig(path); err != nil {
-		t.Fatalf("WriteReviewAgentConfig: %v", err)
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Join(worktree, ReviewDiffFile))
 	if err != nil {
-		t.Fatalf("read config: %v", err)
+		t.Fatalf("diff copy missing: %v", err)
 	}
-	var cfg struct {
-		Agent map[string]struct {
-			Tools      map[string]bool   `json:"tools"`
-			Permission map[string]string `json:"permission"`
-		} `json:"agent"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatalf("config is not JSON: %v", err)
-	}
-	agent, ok := cfg.Agent[ReviewAgentName]
-	if !ok {
-		t.Fatalf("config misses agent %q", ReviewAgentName)
-	}
-	for _, tool := range []string{"bash", "edit", "write", "patch", "webfetch", "task"} {
-		if agent.Tools[tool] {
-			t.Errorf("tool %q is not disabled", tool)
-		}
-	}
-	if agent.Permission["*"] != "deny" || agent.Permission["external_directory"] != "deny" {
-		t.Errorf("permission = %+v", agent.Permission)
-	}
-	for _, readOnly := range []string{"read", "grep", "glob", "list"} {
-		if agent.Permission[readOnly] != "allow" {
-			t.Errorf("read-only permission %q is not allowed: %+v", readOnly, agent.Permission)
-		}
+	if string(raw) != "diff" {
+		t.Errorf("diff copy = %q", raw)
 	}
 }
 
@@ -198,7 +157,7 @@ func TestReviewPrompt(t *testing.T) {
 	if strings.Contains(noBaseRef, "基线 ref") {
 		t.Error("empty base ref was rendered")
 	}
-	if !strings.Contains(noBaseRef, "未附带 diff 附件") {
+	if !strings.Contains(noBaseRef, "未提供 diff 文件") {
 		t.Error("missing diff is not explained without an attachment")
 	}
 }

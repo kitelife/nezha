@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -248,28 +247,28 @@ func TestInvalidProxy(t *testing.T) {
 	}
 }
 
-// fakeLogoscode writes an executable stand-in for the CLI that prints the
+// fakeCLI writes an executable stand-in for an agent CLI that prints the
 // given shell lines.
-func fakeLogoscode(t *testing.T, lines string) string {
+func fakeCLI(t *testing.T, lines string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
 	}
-	path := filepath.Join(t.TempDir(), "logoscode")
+	path := filepath.Join(t.TempDir(), "agentcli")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+lines), 0o755); err != nil {
 		t.Fatalf("writing the fake CLI: %v", err)
 	}
 	return path
 }
 
-func TestAskUsesLogoscodeEngine(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"text_delta","delta":"你好"}'
+func TestAskUsesAgentCLIEngine(t *testing.T) {
+	bin := fakeCLI(t, `echo '{"type":"text_delta","delta":"你好"}'
 echo '{"type":"text_delta","delta":"，世界。"}'
 `)
 	var got strings.Builder
 	err := NewClient().Ask(context.Background(), Config{
-		Engine:    EngineLogoscode,
-		Logoscode: LogoscodeConfig{Command: bin},
+		Engine:   EngineAgentCLI,
+		AgentCLI: AgentCLIConfig{Command: bin},
 	}, "system", []Message{{Role: "user", Content: "问"}}, func(s string) error {
 		got.WriteString(s)
 		return nil
@@ -282,12 +281,12 @@ echo '{"type":"text_delta","delta":"，世界。"}'
 	}
 }
 
-func TestCompleteUsesLogoscodeEngine(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"text_delta","delta":"{\"notes\":[]}"}'
+func TestCompleteUsesAgentCLIEngine(t *testing.T) {
+	bin := fakeCLI(t, `echo '{"type":"text_delta","delta":"{\"notes\":[]}"}'
 `)
 	reply, err := NewClient().Complete(context.Background(), Config{
-		Engine:    EngineLogoscode,
-		Logoscode: LogoscodeConfig{Command: bin},
+		Engine:   EngineAgentCLI,
+		AgentCLI: AgentCLIConfig{Command: bin},
 	}, "system", "prompt")
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
@@ -297,97 +296,102 @@ func TestCompleteUsesLogoscodeEngine(t *testing.T) {
 	}
 }
 
-func TestLogoscodeEventErrors(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"error","error":{"name":"UnknownError","data":{"message":"Model not found"}}}'
+func TestAgentCLIEventErrors(t *testing.T) {
+	bin := fakeCLI(t, `echo '{"type":"error","error":{"name":"UnknownError","data":{"message":"Model not found"}}}'
 `)
-	err := runLogoscode(context.Background(), LogoscodeConfig{Command: bin}, "hi", func(string) error { return nil })
+	err := runAgentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "Model not found") {
 		t.Fatalf("err = %v, want the CLI's message", err)
 	}
 }
 
-func TestLogoscodePassesExtraArgs(t *testing.T) {
-	bin := fakeLogoscode(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
+func TestAgentCLIExpandsPlaceholders(t *testing.T) {
+	bin := fakeCLI(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
 `)
 	var got strings.Builder
-	err := runLogoscode(context.Background(), LogoscodeConfig{
+	err := runAgentCLI(context.Background(), AgentCLIConfig{
 		Command:   bin,
-		Model:     "deepseek/deepseek-chat",
-		ExtraArgs: `--attach "http://localhost:4096"`,
+		Model:     "gpt-5",
+		ExtraArgs: "--model {model} -p {prompt}",
 	}, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
 	}
-	want := "run --format json --attach http://localhost:4096 -m deepseek/deepseek-chat -- hi"
+	want := "--model gpt-5 -p hi"
 	if got.String() != want {
 		t.Fatalf("args = %q, want %q", got.String(), want)
 	}
 }
 
-func TestLogoscodeDropsControlCharacters(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"text_delta","delta":"ok"}'
+func TestAgentCLIAppendsModelAndPrompt(t *testing.T) {
+	bin := fakeCLI(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
 `)
 	var got strings.Builder
-	err := runLogoscode(context.Background(), LogoscodeConfig{Command: bin}, "E\x00Q = \u0000α\nnext\tline", func(s string) error {
+	err := runAgentCLI(context.Background(), AgentCLIConfig{
+		Command:   bin,
+		Model:     "deepseek/deepseek-chat",
+		ExtraArgs: `run --format json --attach "http://localhost:4096"`,
+	}, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
+	}
+	want := "run --format json --attach http://localhost:4096 --model deepseek/deepseek-chat hi"
+	if got.String() != want {
+		t.Fatalf("args = %q, want %q", got.String(), want)
+	}
+}
+
+func TestAgentCLIDropsControlCharacters(t *testing.T) {
+	bin := fakeCLI(t, `echo '{"type":"text_delta","delta":"ok"}'
+`)
+	var got strings.Builder
+	err := runAgentCLI(context.Background(), AgentCLIConfig{Command: bin}, "E\x00Q = \u0000α\nnext\tline", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
 	}
 	if got.String() != "ok" {
 		t.Fatalf("deltas = %q", got.String())
 	}
 }
 
-func TestLogoscodeUsesItsOwnNodeRuntime(t *testing.T) {
-	t.Setenv("NODE", "/opt/homebrew/bin/node")
-	t.Setenv("NODE_OPTIONS", "--require=/tmp/incompatible.js")
-	bin := fakeLogoscode(t, `if [ -n "$NODE" ]; then
-  echo '{"type":"text_delta","delta":"node-env-present"}'
-else
-  echo '{"type":"text_delta","delta":"node-env-clear"}'
-fi
-`)
+func TestAgentCLIPlainTextOutput(t *testing.T) {
+	bin := fakeCLI(t, `printf '第一段\n\n第二段\n'`)
 	var got strings.Builder
-	err := runLogoscode(context.Background(), LogoscodeConfig{Command: bin}, "hi", func(s string) error {
+	err := runAgentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
 	}
-	if got.String() != "node-env-clear" {
-		t.Fatalf("child env = %q, want NODE unset", got.String())
-	}
-}
-
-func TestSplitArgs(t *testing.T) {
-	cases := []struct {
-		in   string
-		want []string
-	}{
-		{"", nil},
-		{"--attach http://localhost:4096", []string{"--attach", "http://localhost:4096"}},
-		{`--label "two words" --path 'a b'`, []string{"--label", "two words", "--path", "a b"}},
-		{`--path a\ b`, []string{"--path", "a b"}},
-		{`--empty ""  --flag`, []string{"--empty", "", "--flag"}},
-	}
-	for _, c := range cases {
-		if got := splitArgs(c.in); !slices.Equal(got, c.want) {
-			t.Errorf("splitArgs(%q) = %q, want %q", c.in, got, c.want)
-		}
+	if got.String() != "第一段\n\n第二段\n" {
+		t.Fatalf("plain output = %q", got.String())
 	}
 }
 
-func TestStripControlArgs(t *testing.T) {
-	got := stripControlArgs([]string{"run", "E\x00Q = \u0000α\nnext\tline\r\x1b"})
-	want := []string{"run", "EQ = α\nnext\tline"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("stripControlArgs = %q, want %q", got, want)
+func TestAgentCLIClaudeStreamJSON(t *testing.T) {
+	bin := fakeCLI(t, `printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"春"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"晓"}}}'
+`)
+	var got strings.Builder
+	err := runAgentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
+	}
+	if got.String() != "春晓" {
+		t.Fatalf("claude output = %q", got.String())
 	}
 }
 

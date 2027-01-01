@@ -14,16 +14,23 @@ export interface AIProviderSettings {
 }
 
 /**
- * AISettings selects where questions go: a model service or the local
- * logoscode CLI. Proxy is an optional HTTP proxy for model requests, such as
+ * AISettings selects where questions go: a model service or a local agent
+ * CLI. Proxy is an optional HTTP proxy for model requests, such as
  * http://127.0.0.1:7897.
  */
 export interface AISettings {
   engine: string;
-  logoscode: LogoscodeSettings;
+  agent_cli: AgentCLISettings;
   providers: AIProviderSettings[];
   active_index: number;
   proxy: string;
+}
+
+/** AgentCLISettings configures the local agent CLI engine. */
+export interface AgentCLISettings {
+  command: string;
+  model: string;
+  extra_args: string;
 }
 
 /** COSSettings is the editable Tencent Cloud COS configuration. */
@@ -90,13 +97,6 @@ export interface Hit {
 export interface LogEntry {
   time: string;
   message: string;
-}
-
-/** LogoscodeSettings configures the local logoscode CLI engine. */
-export interface LogoscodeSettings {
-  command: string;
-  model: string;
-  extra_args: string;
 }
 
 /** Message is one turn of a conversation: "user" or "assistant". */

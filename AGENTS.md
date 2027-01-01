@@ -12,7 +12,7 @@ internal/
   cos/                # Tencent Cloud COS signing, upload, delete
   execpath/           # Executable lookup with PATH fallbacks
   ffmpeg/             # Repaired-file naming (修复后_<name>)
-  logoscode/          # logoscode CLI runner shared by classics Q&A and MR review
+  agentcli/           # generic agent CLI runner shared by classics Q&A and MR review
   mr/                 # MR analysis: git worktree, diff, review prompt, task store
   store/              # SQLite upload history (~/.x-nezha/db/fileshare.db)
 src/                  # Frontend (React + Vite)
@@ -67,7 +67,7 @@ go.mod
 - Arc components read semantic tokens from `src/components/arc/foundation.css`. Root `data-theme` (light/dark) and `data-accent` drive the palette; `useTheme` in `src/lib/theme.ts` resolves the system preference.
 - Frontend calls Go through the generated client in `src/mygo.ts` (e.g. `Video.fix(inputs, progress)`); errors reject and can be formatted with `errorMessage` from `src/lib/errors.ts`.
 - Long-running work streams progress through `mygo.Channel[T]`; pages construct one with `new Channel<T>(...)` from `mygo-runtime`.
-- `MR` runs a background review: it resolves the repo remote, verifies the target branch, fetches both branches, creates a detached worktree under `~/.x-nezha/mr/tasks/task-<id>/worktree`, writes `review.diff`, then runs `logoscode run --format json --dangerously-skip-permissions --dir <worktree> -f <diff>` (`internal/mr`). Tasks queue FIFO and run one at a time; a new task can be submitted while another is running. Progress is broadcast with `mygo.NewEvent[mr.Task]("mr:progress")`, and tasks/reports live in `~/.x-nezha/db/mr.db`; tasks interrupted by an app exit are marked failed on startup.
+- `MR` runs a background review: it resolves the repo remote, verifies the target branch, fetches both branches, creates a detached worktree under `~/.x-nezha/mr/tasks/task-<id>/worktree`, writes `review.diff`, copies it to `nezha-review.diff` in the worktree, then runs the configured Agent CLI (`Settings · AI 模型`) in that directory (`internal/mr`). Agent CLI args support `{prompt}`/`{model}` placeholders (prompt appended when `{prompt}` is absent, `--model` added when `{model}` is absent); output may be plain text, simple JSONL deltas or Claude `stream-json`. Tasks queue FIFO and run one at a time; a new task can be submitted while another is running. Progress is broadcast with `mygo.NewEvent[mr.Task]("mr:progress")`, and tasks/reports live in `~/.x-nezha/db/mr.db`; tasks interrupted by an app exit are marked failed on startup.
 - File drops arrive via `onFileDrop` from `mygo-runtime`, which supplies absolute paths DOM events lack.
 - `Video.Fix` shells out to `ffmpeg -y -i <input> -c copy <output>` and writes `修复后_<name>` next to the input (`internal/ffmpeg`).
 - `Share` stores history in the existing SQLite database at `~/.x-nezha/db/fileshare.db` and reads COS settings from `~/.x-nezha/fileshare-cos.json`.

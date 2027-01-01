@@ -16,7 +16,7 @@ import (
 )
 
 // TestMRRunPipeline exercises the background pipeline with a real repository
-// and a stand-in logoscode CLI: fetch, worktree, diff, review and persistence.
+// and a stand-in Agent CLI: fetch, worktree, diff, review and persistence.
 func TestMRRunPipeline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
@@ -51,7 +51,7 @@ func TestMRRunPipeline(t *testing.T) {
 	runGit(t, git, work, "push", "-u", "origin", "feature")
 	runGit(t, git, work, "checkout", "master")
 
-	bin := filepath.Join(t.TempDir(), "logoscode")
+	bin := filepath.Join(t.TempDir(), "agentcli")
 	script := `#!/bin/sh
 printf '%s\n' '{"type":"tool_use","part":{"type":"tool","tool":"read","state":{"status":"completed","title":"a.txt"}}}'
 printf '%s\n' '{"type":"text_delta","delta":"I will read the diff first.\n"}'
@@ -97,7 +97,7 @@ printf '%s\n' '{"type":"text_delta","delta":"没有发现问题。"}'
 		RepoPath:     work,
 		TargetBranch: "feature",
 		BaseBranch:   "master",
-	}, LogoscodeSettings{Command: bin})
+	}, AgentCLISettings{Command: bin})
 
 	got, err := store.Get(id)
 	if err != nil {
@@ -167,7 +167,7 @@ func TestMRRunFailsWhenBranchMissing(t *testing.T) {
 	manager.active = id
 	manager.runs[id] = &mrRun{task: task, cancel: cancel}
 
-	manager.run(ctx, id, mr.Request{RepoPath: work, TargetBranch: "missing", BaseBranch: "master"}, LogoscodeSettings{})
+	manager.run(ctx, id, mr.Request{RepoPath: work, TargetBranch: "missing", BaseBranch: "master"}, AgentCLISettings{})
 
 	got, err := store.Get(id)
 	if err != nil {
@@ -208,7 +208,7 @@ func TestMRQueueFIFOAndCancelQueued(t *testing.T) {
 	runGit(t, git, work, "checkout", "master")
 
 	gate := filepath.Join(t.TempDir(), "gate")
-	bin := filepath.Join(t.TempDir(), "logoscode")
+	bin := filepath.Join(t.TempDir(), "agentcli")
 	script := fmt.Sprintf(`#!/bin/sh
 while [ ! -f %s ]; do sleep 0.05; done
 printf '%%s\n' '{"type":"text_delta","delta":"<<<MR_REPORT>>>\n# MR 分析报告\n完成。"}'
@@ -285,7 +285,7 @@ func enqueueReview(t *testing.T, manager *mrManager, work, branch, bin string) i
 		RepoPath:     work,
 		TargetBranch: branch,
 		BaseBranch:   "master",
-	}, LogoscodeSettings{Command: bin})
+	}, AgentCLISettings{Command: bin})
 	return id
 }
 

@@ -30,22 +30,43 @@ type AIProviderSettings struct {
 	Style   string `json:"style"`
 }
 
-// LogoscodeSettings configures the local logoscode CLI engine.
-type LogoscodeSettings struct {
+// AgentCLISettings configures the local agent CLI engine.
+type AgentCLISettings struct {
 	Command   string `json:"command"`
 	Model     string `json:"model"`
 	ExtraArgs string `json:"extra_args"`
 }
 
-// AISettings selects where questions go: a model service or the local
-// logoscode CLI. Proxy is an optional HTTP proxy for model requests, such as
+// AISettings selects where questions go: a model service or a local agent
+// CLI. Proxy is an optional HTTP proxy for model requests, such as
 // http://127.0.0.1:7897.
 type AISettings struct {
 	Engine      string               `json:"engine"`
-	Logoscode   LogoscodeSettings    `json:"logoscode"`
+	AgentCLI    AgentCLISettings     `json:"agent_cli"`
 	Providers   []AIProviderSettings `json:"providers"`
 	ActiveIndex int                  `json:"active_index"`
 	Proxy       string               `json:"proxy"`
+}
+
+// UnmarshalJSON also accepts the pre-Agent-CLI layout, where the same fields
+// lived under "logoscode", so existing settings.json files keep working.
+func (a *AISettings) UnmarshalJSON(data []byte) error {
+	type plain AISettings
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var legacy struct {
+		Logoscode *AgentCLISettings `json:"logoscode"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if legacy.Logoscode != nil && p.AgentCLI == (AgentCLISettings{}) {
+		p.AgentCLI = *legacy.Logoscode
+	}
+	*a = AISettings(p)
+	return nil
 }
 
 // SpeechSettings configures the read-aloud voice and speech recognition used
@@ -152,15 +173,16 @@ func (Settings) Save(data SettingsData) error {
 // the active index in range, so a hand-edited settings file stays usable.
 func normalizeAISettings(cfg AISettings) AISettings {
 	engine := ai.EngineProvider
-	if strings.EqualFold(strings.TrimSpace(cfg.Engine), ai.EngineLogoscode) {
-		engine = ai.EngineLogoscode
+	switch strings.ToLower(strings.TrimSpace(cfg.Engine)) {
+	case ai.EngineAgentCLI, "logoscode":
+		engine = ai.EngineAgentCLI
 	}
 	out := AISettings{
 		Engine: engine,
-		Logoscode: LogoscodeSettings{
-			Command:   strings.TrimSpace(cfg.Logoscode.Command),
-			Model:     strings.TrimSpace(cfg.Logoscode.Model),
-			ExtraArgs: strings.TrimSpace(cfg.Logoscode.ExtraArgs),
+		AgentCLI: AgentCLISettings{
+			Command:   strings.TrimSpace(cfg.AgentCLI.Command),
+			Model:     strings.TrimSpace(cfg.AgentCLI.Model),
+			ExtraArgs: strings.TrimSpace(cfg.AgentCLI.ExtraArgs),
 		},
 		Providers: []AIProviderSettings{},
 		Proxy:     strings.TrimSpace(cfg.Proxy),

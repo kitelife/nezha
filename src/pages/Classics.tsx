@@ -257,10 +257,17 @@ function suggestedQuestions(work: Work): string[] {
 }
 
 function aiReady(
-  ai: { engine?: string; providers: { base_url: string; model: string }[]; active_index: number } | undefined,
+  ai:
+    | {
+        engine?: string;
+        agent_cli?: { command: string };
+        providers: { base_url: string; model: string }[];
+        active_index: number;
+      }
+    | undefined,
 ): boolean {
   if (!ai) return false;
-  if (ai.engine === "logoscode") return true;
+  if (ai.engine === "agentcli") return Boolean(ai.agent_cli?.command.trim());
   if (ai.providers.length === 0) return false;
   const provider = ai.providers[ai.active_index];
   return Boolean(provider && provider.base_url.trim() && provider.model.trim());

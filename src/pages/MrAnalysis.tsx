@@ -469,7 +469,7 @@ function MrAnalysis() {
             开始分析
           </Button>
         </div>
-        <p className="section-note">评审使用「设置 · AI 模型」中配置的 logoscode 命令与模型；分析在独立 worktree 中运行，不会改动当前工作区。任务按提交顺序排队，同一时间只分析一个。</p>
+        <p className="section-note">评审使用「设置 · AI 模型」中配置的 Agent CLI 命令与参数；分析在独立 worktree 中运行，不会改动当前工作区。任务按提交顺序排队，同一时间只分析一个。</p>
         {busy ? <p className="section-note">已有任务进行中，新提交的任务将排队等待。</p> : null}
       </section>
 

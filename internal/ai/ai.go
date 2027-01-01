@@ -33,8 +33,8 @@ const (
 const (
 	// EngineProvider sends requests to a configured model service.
 	EngineProvider = "provider"
-	// EngineLogoscode runs the local logoscode CLI instead.
-	EngineLogoscode = "logoscode"
+	// EngineAgentCLI runs a local agent CLI instead, such as claude or codex.
+	EngineAgentCLI = "agentcli"
 )
 
 // Provider is one model service the user configured.
@@ -46,26 +46,27 @@ type Provider struct {
 	Style   string `json:"style"`
 }
 
-// LogoscodeConfig configures the local logoscode CLI engine.
-type LogoscodeConfig struct {
-	// Command is the logoscode executable; "" finds it on PATH and in the
-	// usual install locations.
+// AgentCLIConfig configures the local agent CLI engine.
+type AgentCLIConfig struct {
+	// Command is the CLI executable; "" requires the reader to fill one in.
 	Command string `json:"command"`
-	// Model is passed as -m (provider/model); "" lets logoscode choose.
+	// Model fills the {model} placeholder in ExtraArgs; "" leaves it empty.
 	Model string `json:"model"`
-	// ExtraArgs are additional flags for `logoscode run`, before the prompt.
+	// ExtraArgs are the CLI arguments before the prompt. They may contain
+	// {prompt} and {model}; when {prompt} is absent the prompt is appended as
+	// the last argument.
 	ExtraArgs string `json:"extra_args"`
 }
 
-// Config selects where a question goes: a configured provider or the local
-// logoscode CLI. Proxy overrides the system and environment proxy when set,
-// such as http://127.0.0.1:7897.
+// Config selects where a question goes: a configured provider or a local
+// agent CLI. Proxy overrides the system and environment proxy when set, such
+// as http://127.0.0.1:7897.
 type Config struct {
-	Engine      string          `json:"engine"`
-	Logoscode   LogoscodeConfig `json:"logoscode"`
-	Providers   []Provider      `json:"providers"`
-	ActiveIndex int             `json:"active_index"`
-	Proxy       string          `json:"proxy"`
+	Engine      string         `json:"engine"`
+	AgentCLI    AgentCLIConfig `json:"agent_cli"`
+	Providers   []Provider     `json:"providers"`
+	ActiveIndex int            `json:"active_index"`
+	Proxy       string         `json:"proxy"`
 }
 
 // Message is one turn of a conversation: "user" or "assistant".
@@ -79,10 +80,10 @@ type Message struct {
 func Normalize(cfg Config) Config {
 	out := Config{
 		Engine: normalizeEngine(cfg.Engine),
-		Logoscode: LogoscodeConfig{
-			Command:   strings.TrimSpace(cfg.Logoscode.Command),
-			Model:     strings.TrimSpace(cfg.Logoscode.Model),
-			ExtraArgs: strings.TrimSpace(cfg.Logoscode.ExtraArgs),
+		AgentCLI: AgentCLIConfig{
+			Command:   strings.TrimSpace(cfg.AgentCLI.Command),
+			Model:     strings.TrimSpace(cfg.AgentCLI.Model),
+			ExtraArgs: strings.TrimSpace(cfg.AgentCLI.ExtraArgs),
 		},
 		Proxy: strings.TrimSpace(cfg.Proxy),
 	}
@@ -105,8 +106,9 @@ func Normalize(cfg Config) Config {
 }
 
 func normalizeEngine(engine string) string {
-	if strings.EqualFold(strings.TrimSpace(engine), EngineLogoscode) {
-		return EngineLogoscode
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case EngineAgentCLI, "logoscode":
+		return EngineAgentCLI
 	}
 	return EngineProvider
 }
@@ -124,10 +126,10 @@ func normalizeStyle(style, baseURL string) string {
 	return StyleOpenAI
 }
 
-// Validate reports whether the config can answer a question: the logoscode
+// Validate reports whether the config can answer a question: the Agent CLI
 // engine needs no provider, the provider engine needs a complete active one.
 func (cfg Config) Validate() error {
-	if normalizeEngine(cfg.Engine) == EngineLogoscode {
+	if normalizeEngine(cfg.Engine) == EngineAgentCLI {
 		return nil
 	}
 	_, err := cfg.Active()
@@ -261,8 +263,8 @@ func (c *Client) Ask(ctx context.Context, cfg Config, system string, history []M
 		return err
 	}
 	cfg = Normalize(cfg)
-	if cfg.Engine == EngineLogoscode {
-		return runLogoscode(ctx, cfg.Logoscode, conversationPrompt(system, msgs), send)
+	if cfg.Engine == EngineAgentCLI {
+		return runAgentCLI(ctx, cfg.AgentCLI, conversationPrompt(system, msgs), send)
 	}
 	p, err := cfg.Active()
 	if err != nil {
